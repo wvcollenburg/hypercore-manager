@@ -426,7 +426,8 @@ docker compose up -d
 
 **From the dashboard.** The top bar shows **Update** when a newer release is available. Apply it
 and the checkout moves to exactly that release tag from its own git origin (never to commits made
-after it), then the stack rebuilds and restarts the application services. The update is applied
+after it), then the stack rebuilds (with fresh base images, so their operating-system security fixes come
+along; without access to the image registry it builds from the local ones) and restarts the application services. The update is applied
 only to an installation on the default branch (`master`) or pinned to an earlier release tag,
 without commits of its own, and only when the release's `VERSION` matches its tag; otherwise the
 dialog says why before you press **Apply**, and nothing is changed. InfluxDB and PostgreSQL keep running; expect a short outage of the

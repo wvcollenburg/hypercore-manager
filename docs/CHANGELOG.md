@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.4]
+
+### Security
+- **Dependencies with known vulnerabilities updated.** cryptography 42.0.8 → 51.0.1 in every service (three HIGH
+  advisories, among them the OpenSSL bundled in the old wheels; HCM uses it only for Fernet, the stored credentials
+  read as before). aiohttp 3.12.15 → 3.14.5 in the console service (thirteen HIGH advisories: websocket size limits,
+  decompression bombs, an out-of-bounds read in the response parser). Foresight (sentinel) had been left behind by
+  earlier updates: pillow 12.2.0 → 13.0.0 (five CRITICAL), certifi 2026.2.25 → 2026.11.20 (CRITICAL: a compromised
+  root CA), urllib3 2.6.3 → 2.8.0 and Werkzeug 3.1.7 → 3.1.9. The docker-compose binary the updater uses goes from
+  2.27.1 to 2.40.3 (CVE-2025-62725).
+- **An update now pulls fresh base images.** The in-app update built on the base images (Python, PostgreSQL,
+  InfluxDB) pulled at install time, so their operating-system packages never received security fixes. It now builds
+  with `--pull`; when the registry cannot be reached the build falls back to the local base images and the update
+  log says so. The first update after this one takes a little longer.
+
 ## [1.9.3]
 
 ### Fixed

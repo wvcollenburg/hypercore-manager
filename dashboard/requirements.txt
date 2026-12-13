@@ -7,7 +7,7 @@ reportlab==5.0.1
 pillow==13.0.0
 pyotp==2.10.0
 qrcode==8.2
-cryptography==42.0.8
+cryptography==51.0.1
 requests==2.34.2
 tzdata==2025.2
 markdown==3.8.2

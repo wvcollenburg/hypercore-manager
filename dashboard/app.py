@@ -4259,11 +4259,22 @@ def _do_apply_update():
 
         log('Building new images (no downtime yet)...')
         try:
+            # --pull: a build without it reuses the base images (python, postgres, influxdb) pulled at install
+            # time, so their OS packages never get security fixes. A pull that fails (registry unreachable, rate
+            # limit) must not block the update: build once more from the local base images and say so.
             r = subprocess.run(
-                ['docker-compose', 'build'],
+                ['docker-compose', 'build', '--pull'],
                 capture_output=True, text=True, timeout=600,
                 cwd=_REPO_PATH,
             )
+            if r.returncode != 0:
+                log('Build with fresh base images failed '
+                    f'({(r.stderr or r.stdout).strip()[-300:] or "no detail"}); building from the local base images...')
+                r = subprocess.run(
+                    ['docker-compose', 'build'],
+                    capture_output=True, text=True, timeout=600,
+                    cwd=_REPO_PATH,
+                )
         except subprocess.TimeoutExpired:
             failed('docker-compose build did not finish within 10 minutes; the running version is unchanged. Apply again.')
             return
