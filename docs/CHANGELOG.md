@@ -17,7 +17,8 @@ All notable changes to this project are documented here. The format follows
 - **An update now pulls fresh base images.** The in-app update built on the base images (Python, PostgreSQL,
   InfluxDB) pulled at install time, so their operating-system packages never received security fixes. It now builds
   with `--pull`; when the registry cannot be reached the build falls back to the local base images and the update
-  log says so. The first update after this one takes a little longer.
+  log says so. **This update takes significantly longer than usual** (several minutes more): every base image is
+  downloaded fresh once. Nothing goes down while it builds; leave it running.
 
 ## [1.9.3]
 
