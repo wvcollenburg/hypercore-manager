@@ -1,5 +1,5 @@
 # test-only dependencies; the containers pin their own runtime versions
-pytest==8.4.2
+pytest==9.2.0
 cryptography>=42
 requests>=2.31
 Flask==3.1.3
@@ -10,7 +10,7 @@ tzdata==2025.2
 python-dateutil==2.9.0.post0
 # optional imports some tests skip without (importorskip): with them CI runs the console tests and the
 # manual rendering tests too (49 tests were silently skipped before 1.8.1). Same versions as the services.
-aiohttp==3.12.15
+aiohttp==3.14.5
 python-json-logger==4.1.0   # every service's log.py, for tests that import a service's main module
 pillow==13.0.0
 markdown==3.8.2

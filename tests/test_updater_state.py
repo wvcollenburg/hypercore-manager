@@ -84,6 +84,25 @@ def test_a_failed_build_keeps_the_old_version_and_apply_on_offer(updater):
     assert read()['update_available'] is True and 'within 10 minutes' in read()['apply_failed']
 
 
+def test_the_build_pulls_fresh_base_images(updater):
+    dash, calls, results, read = updater
+    dash._do_apply_update()
+    builds = [c for c in calls if 'build' in c and 'docker-compose' in c]
+    assert builds == [['docker-compose', 'build', '--pull']]
+    assert read()['current_version'] == '1.9.0'
+
+
+def test_a_failed_pull_falls_back_to_the_local_base_images(updater):
+    dash, calls, results, read = updater
+    results['build --pull'] = (1, 'toomanyrequests: You have reached your pull rate limit')
+    dash._do_apply_update()
+    builds = [c for c in calls if 'build' in c and 'docker-compose' in c]
+    assert builds == [['docker-compose', 'build', '--pull'], ['docker-compose', 'build']]
+    s = read()
+    assert s['current_version'] == '1.9.0' and not s['apply_failed']
+    assert any('local base images' in line for line in s['apply_log'])
+
+
 def test_a_failed_restart_container_keeps_apply_on_offer(updater):
     dash, calls, results, read = updater
     results['hcm-auto-updater'] = (1, 'no such image')

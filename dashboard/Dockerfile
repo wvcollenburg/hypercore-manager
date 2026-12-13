@@ -8,7 +8,7 @@ WORKDIR /app
 # arm64 hosts (Apple Silicon laptops, Ampere VMs) as well as x86_64
 RUN apt-get update && apt-get install -y curl git docker.io && rm -rf /var/lib/apt/lists/* && \
     ARCH="$(uname -m)" && \
-    curl -fsSL "https://github.com/docker/compose/releases/download/v2.27.1/docker-compose-linux-${ARCH}" \
+    curl -fsSL "https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-${ARCH}" \
       -o /usr/local/bin/docker-compose && \
     chmod +x /usr/local/bin/docker-compose && \
     mkdir -p /usr/local/lib/docker/cli-plugins && \
