@@ -50,6 +50,8 @@ def narrow(sub: str, data, scopes: dict, cid: str, vm_index_rows):
 
     if sub in ('plans', 'chains', 'restores', 'flr/mounts', 'test-runs'):
         return rows(data)
+    if sub == 'vulnscan/overview':
+        return dict(data, vms=rows(data.get('vms')), scans=rows(data.get('scans')))
     if sub in ('runs', 'runs/status'):
         return dict(data, runs=rows(data.get('runs')), restores=rows(data.get('restores')),
                     imports=rows(data.get('imports'), cluster_level=True),

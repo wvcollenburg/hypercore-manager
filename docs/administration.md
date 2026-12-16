@@ -150,7 +150,7 @@ A role is a set of permissions. Five are built in, as read-only templates:
 | Role | What it may do |
 |---|---|
 | Admin | Everything at its scope: VMs, backups, settings, and the users, groups, roles and tree below it |
-| Engineer | Full VM control: console, power, edit, snapshot, clone, create, delete; sees backups |
+| Engineer | Full VM control: console, power, edit, snapshot, clone, create, delete; sees backups; sees and handles vulnerability findings (notes, acknowledge, mute) |
 | App Manager | Sees VMs and their details and opens their console; changes nothing |
 | Backup Manager | Every backup action: schedules, runs, file browse and download, file and full restores, verification |
 | Viewer | Sees clusters, VMs and backups; changes nothing |
@@ -420,6 +420,30 @@ attached to the VM. Once the proxy has registered, the deployment removes that I
 sweep repeats this for every registered proxy VM, so proxies deployed by earlier versions are
 cleaned up too. A proxy VM built by hand that was given its token through cloud-init should get
 the same treatment: eject the cloud-init CD-ROM once the container runs.
+
+**Proxy VMs are not backed up.** A VM registered as a backup proxy cannot be added to a backup plan or
+schedule, and a plan whose VM becomes a proxy later is paused at its next run (the run history says why).
+A proxy holds nothing that needs restoring, and it holds the write-only key store for scanning encrypted
+VMs, which must not live on in a restore point: a lost proxy is deployed again. Restore points made of a
+proxy VM before 1.10.0 stay until you delete them; the update pauses such plans.
+
+**Key store (proxy 0.8.0 and later).** BitLocker recovery passwords and LUKS passphrases for the
+vulnerability scan (Vulnerabilities → Unlock keys, permission *Manage unlock keys*, Admin by default) are
+stored on each proxy VM of the cluster, in `/var/lib/hcm-proxy/keystore.enc`, encrypted with a key in
+`keystore.key` next to it (mode 0600). No API call returns a key; HyperCore Manager relays a key when it is
+added and keeps no copy, and the audit log names the key ID or VM only. A disk the scan opens with a stored
+key serves only the installed-software list: browsing and downloads are refused on it, so file-level
+recovery still needs the key typed in. The proxy inside HyperCore Manager's own stack runs with
+`PROXY_KEYSTORE=off` and refuses keys: they would sit on the machine they are meant to be kept away from.
+A redeployed or added proxy starts empty; import the keys again (the dialog shows per key on which proxy
+it is missing). The encryption protects a copied data directory, not a root shell on the proxy VM: keep
+the proxy VMs as locked down as the VMs whose keys they hold.
+
+**Mitigation checks on the proxy (0.8.0 and later).** Registry values and configuration-file lines that
+a mitigated mute carries are evaluated by the proxy during the scan's read (`POST /mounts/<id>/inventory`
+with `checks`, at most 25 per read). The proxy answers holds / does not hold / cannot tell with a fixed
+reason, never the value it read, and refuses secret-looking values and paths itself (the same list HyperCore
+Manager refuses on saving). The answers are stored with the scan (`vuln.scans.check_results`).
 
 **Measure throughput** (a proxy's **⋯** menu) writes 512 MiB onto the cluster's backup target through each
 path a backup can use and reports MiB/s per mode: `plain` (a flat file, the share's ceiling),

@@ -350,6 +350,13 @@ def run_plan(plan_id: int, policy_id: int | None = None, occurrence=None, full: 
     if plan is None:
         log.warning('Plan %s no longer exists, skipping', plan_id)
         return
+    if plan.get('vm_uuid') and db.is_proxy_vm(plan['cluster_id'], plan['vm_uuid']):
+        # a VM registered as a proxy after its plan was made: never backed up (plans/PLAN-vuln-scan.md, key store)
+        run_id = db.start_run(plan_id, policy_id, occurrence)
+        db.update_run(run_id, status='SKIPPED', message=db.PROXY_NOT_BACKED_UP, finished_at=_now(), mode=plan.get('mode'))
+        db.release_plan(plan_id)
+        log.warning('Plan %s (%s): the VM is a backup proxy; paused', plan_id, plan.get('vm_name'))
+        return
     if plan.get('mode') == 'incremental':
         import incremental
         incremental.run_incremental(plan_id, policy_id, occurrence, full)

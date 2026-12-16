@@ -49,6 +49,16 @@ PERMISSIONS: dict[str, dict] = {
     'backup.verify':          {'area': 'backup', 'level': 'vm', 'implies': ['backup.view']},
     'backup.delete':          {'area': 'backup', 'level': 'vm', 'implies': ['backup.view']},
     'backup.import':          {'area': 'backup', 'level': 'cluster', 'implies': ['backup.view']},
+    # vulnerabilities (agentless scan, plans/PLAN-vuln-scan.md): a findings list is a map of what is
+    # vulnerable where, so only Admin and Engineer hold these by default
+    'vuln.view':              {'area': 'vulnerabilities', 'level': 'vm', 'implies': ['vm.view']},
+    'vuln.notes.read':        {'area': 'vulnerabilities', 'level': 'vm', 'implies': ['vuln.view']},
+    'vuln.note':              {'area': 'vulnerabilities', 'level': 'vm', 'implies': ['vuln.view']},
+    'vuln.ack':               {'area': 'vulnerabilities', 'level': 'vm', 'implies': ['vuln.view']},
+    'vuln.mute':              {'area': 'vulnerabilities', 'level': 'vm', 'implies': ['vuln.ack']},
+    'vuln.manage':            {'area': 'vulnerabilities', 'level': 'cluster', 'implies': ['vuln.view']},
+    # unlock keys for encrypted VMs, stored write-only on the cluster's proxy VMs (never readable, scan only)
+    'vuln.keys.manage':       {'area': 'vulnerabilities', 'level': 'cluster', 'implies': ['vuln.view']},
     # backup infrastructure
     'backup.proxies.manage':  {'area': 'backup_infra', 'level': 'cluster', 'implies': ['cluster.view']},
     'backup.targets.manage':  {'area': 'backup_infra', 'level': 'node', 'implies': []},
@@ -71,7 +81,7 @@ PERMISSIONS: dict[str, dict] = {
     'install.manage':         {'area': 'install', 'level': 'root', 'implies': []},
 }
 
-AREAS = ('overview', 'vms', 'backup', 'backup_infra', 'console_check', 'guest_console', 'clusters', 'people', 'install')
+AREAS = ('overview', 'vms', 'backup', 'vulnerabilities', 'backup_infra', 'console_check', 'guest_console', 'clusters', 'people', 'install')
 LEVELS = ('vm', 'cluster', 'node', 'root')
 VM_LEVEL = frozenset(k for k, v in PERMISSIONS.items() if v['level'] == 'vm')
 CLUSTER_LEVEL = frozenset(k for k, v in PERMISSIONS.items() if v['level'] == 'cluster')
@@ -103,7 +113,7 @@ BUILTIN_ROLES: dict[str, dict] = {
     'engineer': {'name': 'Engineer', 'perms': expand([
         'cluster.view', 'cluster.alerts.mute', 'vm.view', 'vm.console', 'vm.power', 'vm.edit', 'vm.snapshot',
         'vm.clone', 'vm.delete', 'vm.tags.edit', 'vm.create', 'media.manage', 'backup.view', 'guest_console.request',
-        'console.audit'])},
+        'console.audit', 'vuln.view', 'vuln.notes.read', 'vuln.note', 'vuln.ack', 'vuln.mute'])},
     'app_manager': {'name': 'App Manager', 'perms': expand([
         'cluster.view', 'vm.view', 'vm.console', 'guest_console.request'])},
     'backup_manager': {'name': 'Backup Manager', 'perms': expand([

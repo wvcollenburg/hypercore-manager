@@ -365,6 +365,17 @@ def assign_plan(plan_id: int, policy_id: int) -> None:
     apply_policy(policy_id)
 
 
+def is_proxy_vm(cluster_id: str, vm_uuid: str) -> bool:
+    """The VM is a registered backup proxy of that cluster (enabled or not)."""
+    return _one('SELECT 1 AS x FROM backup.proxies WHERE cluster_id = %s AND vm_uuid = %s LIMIT 1',
+                (cluster_id, vm_uuid)) is not None
+
+
+PROXY_NOT_BACKED_UP = ('Not backed up: this VM is a backup proxy. Proxies are redeployed, not restored: they hold '
+                       'the key store, which must not live on in a backup. The plan is paused; its restore points stay '
+                       'until deleted.')
+
+
 def release_plan(plan_id: int) -> None:
     _exec('UPDATE backup.plans SET policy_id = NULL, enabled = FALSE, updated_at = NOW() WHERE id = %s', (plan_id,))
 
@@ -1363,3 +1374,438 @@ def ram_limit_percent(cluster_id: str) -> float:
 
 def running_test_ids() -> list[int]:
     return [r['id'] for r in _all("SELECT id FROM backup.test_runs WHERE status = 'running'")]
+
+
+# --------------------------------------------------------------------- vulnerability scan (migration 061)
+SCAN_DEFAULTS = {'enabled': False, 'max_age_days': 7, 'hours_from': '01:00', 'hours_until': '06:00', 'time_limit_seconds': 300}
+
+
+def scan_settings(folder_id: Optional[str]) -> dict:
+    """A folder's scan settings (None = the unfiled clusters); the defaults (off) when none were saved."""
+    r = _one('''SELECT enabled, max_age_days, hours_from, hours_until, time_limit_seconds, updated_at, updated_by
+                  FROM vuln.settings WHERE COALESCE(folder_id, %s::uuid) = COALESCE(%s::uuid, %s::uuid)''',
+             (_NO_FOLDER, folder_id, _NO_FOLDER))
+    out = dict(SCAN_DEFAULTS, updated_at=None, updated_by=None)
+    if r:
+        out.update(r)
+    return out
+
+
+def scan_settings_for_cluster(cluster_id: str) -> dict:
+    known, folder_id = folder_of_cluster(cluster_id)
+    return dict(scan_settings(folder_id), folder_id=folder_id) if known else dict(SCAN_DEFAULTS, folder_id=None)
+
+
+def save_scan_settings(folder_id: Optional[str], actor: Optional[str], **fields) -> None:
+    cur = scan_settings(folder_id)
+    vals = {k: fields.get(k, cur[k]) for k in SCAN_DEFAULTS}
+    with connect() as conn:
+        with conn.cursor() as c:
+            c.execute('''UPDATE vuln.settings SET enabled = %(enabled)s, max_age_days = %(max_age_days)s,
+                                hours_from = %(hours_from)s, hours_until = %(hours_until)s,
+                                time_limit_seconds = %(time_limit_seconds)s, updated_at = NOW(), updated_by = %(actor)s
+                         WHERE COALESCE(folder_id, %(none)s::uuid) = COALESCE(%(folder)s::uuid, %(none)s::uuid)''',
+                      dict(vals, actor=actor, folder=folder_id, none=_NO_FOLDER))
+            if c.rowcount == 0:
+                c.execute('''INSERT INTO vuln.settings (folder_id, enabled, max_age_days, hours_from, hours_until,
+                                                        time_limit_seconds, updated_by)
+                             VALUES (%(folder)s, %(enabled)s, %(max_age_days)s, %(hours_from)s, %(hours_until)s,
+                                     %(time_limit_seconds)s, %(actor)s)''', dict(vals, actor=actor, folder=folder_id))
+
+
+def scan_folders() -> list[Optional[str]]:
+    """Folders (None = unfiled) with scanning switched on."""
+    return [r['folder_id'] for r in _all('SELECT folder_id::text AS folder_id FROM vuln.settings WHERE enabled')]
+
+
+def start_scan(cluster_id: str, vm_uuid: str, vm_name: Optional[str], source: str, run_id: Optional[int] = None,
+               proxy_id: Optional[int] = None, tags: Optional[list] = None) -> int:
+    sid = _one('''INSERT INTO vuln.scans (cluster_id, vm_uuid, vm_name, source, run_id, proxy_id, tags)
+                  VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id''',
+               (cluster_id, vm_uuid, vm_name, source, run_id, proxy_id, list(tags or [])))['id']
+    # tag-scoped mutes follow the VM's tags as of this read, also when its software did not change (no new match)
+    _exec('UPDATE vuln.vm_status SET tags = %s WHERE cluster_id = %s AND vm_uuid = %s AND tags IS DISTINCT FROM %s',
+          (list(tags or []), cluster_id, vm_uuid, list(tags or [])))
+    return sid
+
+
+def update_scan(scan_id: int, **fields) -> None:
+    if not fields:
+        return
+    for k in ('notes', 'check_results'):
+        if k in fields:
+            fields[k] = _json(fields[k])
+    cols = ', '.join(f'{k} = %s' for k in fields)
+    _exec(f'UPDATE vuln.scans SET {cols} WHERE id = %s', (*fields.values(), scan_id))
+
+
+def vm_mitigation_checks(cluster_id: str, vm_uuid: str) -> list[dict]:
+    """Every check of the VM's active mitigated mutes (the scan asks the proxy for the ones it answers)."""
+    out = []
+    for r in _all("""SELECT checks FROM vuln.decisions WHERE cluster_id = %s AND vm_uuid = %s AND checks IS NOT NULL
+                        AND ended_at IS NULL AND kind = 'mute'""", (cluster_id, vm_uuid)):
+        out += r['checks'] or []
+    return out
+
+
+def store_inventory(cluster_id: str, vm_uuid: str, digest: str, data: dict) -> tuple[int, bool]:
+    """(inventory id, new?) — an unchanged inventory only gets its last_seen moved."""
+    r = _one('''UPDATE vuln.inventories SET last_seen = NOW() WHERE cluster_id = %s AND vm_uuid = %s AND digest = %s
+                RETURNING id''', (cluster_id, vm_uuid, digest))
+    if r:
+        return r['id'], False
+    r = _one('''INSERT INTO vuln.inventories (cluster_id, vm_uuid, digest, data) VALUES (%s, %s, %s, %s)
+                ON CONFLICT (cluster_id, vm_uuid, digest) DO UPDATE SET last_seen = NOW() RETURNING id''',
+             (cluster_id, vm_uuid, digest, _json(data)))
+    return r['id'], True
+
+
+def last_scan(cluster_id: str, vm_uuid: str, read_only: bool = False) -> Optional[dict]:
+    """The VM's newest scan; with read_only only one that read the disks (ok / partial / unchanged)."""
+    cond = "AND status IN ('ok', 'partial', 'unchanged')" if read_only else ''
+    return _one(f'''SELECT * FROM vuln.scans WHERE cluster_id = %s AND vm_uuid = %s {cond} ORDER BY id DESC LIMIT 1''',
+                (cluster_id, vm_uuid))
+
+
+def last_scans(cluster_ids: list[str]) -> dict:
+    """{(cluster_id, vm_uuid): {'read': newest finished_at that read the disks, 'tried': newest started_at,
+    'locked': the newest scan met an encrypted volume it had no key for}}."""
+    if not cluster_ids:
+        return {}
+    rows = _all('''SELECT cluster_id::text AS cluster_id, vm_uuid,
+                          MAX(finished_at) FILTER (WHERE status IN ('ok', 'partial', 'unchanged')) AS read,
+                          MAX(started_at) AS tried,
+                          (array_agg(COALESCE(detail, '') || ' ' || COALESCE(notes::text, '') ORDER BY id DESC))[1]
+                              ILIKE '%%encrypted%%' AS locked
+                     FROM vuln.scans WHERE cluster_id = ANY(%s::uuid[]) GROUP BY 1, 2''', (cluster_ids,))
+    return {(r['cluster_id'], r['vm_uuid']): r for r in rows}
+
+
+def scans_for(cluster_id: str, vm_uuid: Optional[str] = None, limit: int = 50) -> list[dict]:
+    if vm_uuid:
+        rows = _all('SELECT * FROM vuln.scans WHERE cluster_id = %s AND vm_uuid = %s ORDER BY id DESC LIMIT %s',
+                    (cluster_id, vm_uuid, limit))
+    else:
+        rows = _all('SELECT * FROM vuln.scans WHERE cluster_id = %s ORDER BY id DESC LIMIT %s', (cluster_id, limit))
+    return [dict(r, cluster_id=str(r['cluster_id'])) for r in rows]
+
+
+def get_inventory(inventory_id: int) -> Optional[dict]:
+    r = _one('SELECT * FROM vuln.inventories WHERE id = %s', (inventory_id,))
+    return dict(r, cluster_id=str(r['cluster_id'])) if r else None
+
+
+def open_scans() -> list[dict]:
+    """Scans with something still to clean up or that never finished (a restart mid-scan)."""
+    return [dict(r, cluster_id=str(r['cluster_id'])) for r in _all(
+        '''SELECT * FROM vuln.scans WHERE status = 'running' OR mount_id IS NOT NULL OR snapshot_uuid IS NOT NULL OR cardinality(leftover_clones) > 0
+           ORDER BY id''')]
+
+
+# ----------------------------------------------------------------------------------------- vulnerability findings
+SEV_RANK = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'negligible': 4, 'unknown': 5}
+
+# a finding row `f` is muted when an active mute covers it: this VM, its cluster, or its cluster's folder
+_MUTED = '''EXISTS (SELECT 1 FROM vuln.decisions d
+                     WHERE d.kind = 'mute' AND d.ended_at IS NULL AND d.expires_at > NOW()
+                       AND d.cve = f.cve AND d.product = f.product
+                       AND ((d.scope = 'vm' AND d.cluster_id = f.cluster_id AND d.vm_uuid = f.vm_uuid)
+                         OR (d.scope = 'tag' AND d.cluster_id = f.cluster_id AND d.tag = ANY(COALESCE((SELECT t.tags FROM vuln.vm_status t
+                                    WHERE t.cluster_id = f.cluster_id AND t.vm_uuid = f.vm_uuid), '{}')))
+                         OR (d.scope = 'cluster' AND d.cluster_id = f.cluster_id)
+                         OR (d.scope = 'folder' AND d.folder_id = (SELECT c.folder_id FROM config.clusters c
+                                                                   WHERE c.cluster_id = f.cluster_id))))'''
+_ACKED = '''EXISTS (SELECT 1 FROM vuln.decisions d
+                     WHERE d.kind = 'ack' AND d.ended_at IS NULL AND d.cve = f.cve AND d.product = f.product
+                       AND d.scope = 'vm' AND d.cluster_id = f.cluster_id AND d.vm_uuid = f.vm_uuid)'''
+
+
+def latest_inventories() -> list[dict]:
+    """Per VM the newest inventory read from its disks, with what it was last matched against."""
+    rows = _all('''SELECT DISTINCT ON (s.cluster_id, s.vm_uuid) s.cluster_id::text AS cluster_id, s.vm_uuid, s.vm_name,
+                          s.tags, s.inventory_id, st.inventory_id AS matched_inventory, st.data_version, st.matched_at, st.error
+                     FROM vuln.scans s
+                     LEFT JOIN vuln.vm_status st ON st.cluster_id = s.cluster_id AND st.vm_uuid = s.vm_uuid
+                    WHERE s.inventory_id IS NOT NULL
+                    ORDER BY s.cluster_id, s.vm_uuid, s.id DESC''')
+    return rows
+
+
+def apply_match(cluster_id: str, vm_uuid: str, vm_name: Optional[str], inventory_id: int, result: dict,
+                close: bool, tags: Optional[list] = None) -> dict:
+    """Store one match: findings upserted (fixed ones that came back reopen), those no longer found fixed
+    (only with `close`: a complete match), mutes whose risk went up lifted, the VM's status replaced.
+    Returns what changed: {'new': [finding], 'fixed': n, 'reopened': n, 'unmuted': [decision]}."""
+    found = {(f['cve'], f['package']): f for f in result.get('findings') or []}
+    out = {'new': [], 'fixed': 0, 'reopened': 0, 'unmuted': [], 'first': False}
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT inventory_id, unchecked FROM vuln.vm_status WHERE cluster_id = %s AND vm_uuid = %s',
+                    (cluster_id, vm_uuid))
+        prev = cur.fetchone()
+        out['first'] = prev is None or prev['inventory_id'] is None
+        # known exploited, not checkable, newly concerning this VM: mailed like a new known-exploited finding
+        was = {u.get('cve') for u in (prev or {}).get('unchecked') or []}
+        out['unchecked_new'] = [u for u in result.get('unchecked') or [] if u.get('cve') not in was]
+        cur.execute('''SELECT id, cve, product, state, severity, kev FROM vuln.findings
+                        WHERE cluster_id = %s AND vm_uuid = %s FOR UPDATE''', (cluster_id, vm_uuid))
+        have = {(r['cve'], r['product']): r for r in cur.fetchall()}
+        for key, f in found.items():
+            vals = (f.get('installed'), f.get('fixed'), f.get('severity') or 'unknown', f.get('cvss'), f.get('epss'),
+                    f.get('epss_pct'), bool(f.get('kev')), bool(f.get('exploited')), f.get('source'),
+                    f.get('remediation'), f.get('kb'), (f.get('title') or None) and str(f['title'])[:300])
+            old = have.get(key)
+            if old is None:
+                cur.execute('''INSERT INTO vuln.findings (cluster_id, vm_uuid, cve, product, installed, fixed_in, severity,
+                                   cvss, epss, epss_pct, kev, exploited, source, remediation, kb, title)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)''',
+                            (cluster_id, vm_uuid, key[0], key[1], *vals))
+                out['new'].append(f)
+                continue
+            reopen = old['state'] == 'fixed'
+            cur.execute(f'''UPDATE vuln.findings SET installed = %s, fixed_in = %s, severity = %s, cvss = %s, epss = %s,
+                                epss_pct = %s, kev = %s, exploited = %s, source = %s, remediation = %s, kb = %s, title = %s,
+                                last_seen = NOW(){", state = 'reopened', reopened_at = NOW(), fixed_at = NULL" if reopen else ''}
+                             WHERE id = %s''', (*vals, old['id']))
+            if reopen:
+                out['reopened'] += 1
+                out['new'].append(f)
+        if close:
+            gone = [r['id'] for k, r in have.items() if k not in found and r['state'] != 'fixed']
+            if gone:
+                cur.execute("UPDATE vuln.findings SET state = 'fixed', fixed_at = NOW() WHERE id = ANY(%s)", (gone,))
+            out['fixed'] = len(gone)
+        # mutes lift when the risk goes up: the CVE is now known exploited, or its severity rose
+        cur.execute('''SELECT d.*, f.severity AS now_severity, f.kev AS now_kev FROM vuln.decisions d
+                         JOIN vuln.findings f ON f.cve = d.cve AND f.product = d.product
+                        WHERE f.cluster_id = %s AND f.vm_uuid = %s AND f.state <> 'fixed'
+                          AND d.kind = 'mute' AND d.ended_at IS NULL
+                          AND ((d.scope = 'vm' AND d.cluster_id = f.cluster_id AND d.vm_uuid = f.vm_uuid)
+                            OR (d.scope = 'tag' AND d.cluster_id = f.cluster_id AND d.tag = ANY(%s::text[]))
+                            OR (d.scope = 'cluster' AND d.cluster_id = f.cluster_id)
+                            OR (d.scope = 'folder' AND d.folder_id = (SELECT c.folder_id FROM config.clusters c
+                                                                      WHERE c.cluster_id = f.cluster_id)))''',
+                    (cluster_id, vm_uuid, list(tags or [])))
+        for d in cur.fetchall():
+            why = 'kev' if d['now_kev'] and not d['kev_at'] else \
+                'severity' if SEV_RANK.get(d['now_severity'], 5) < SEV_RANK.get(d['severity_at'] or 'unknown', 5) else None
+            if why:
+                cur.execute('''UPDATE vuln.decisions SET ended_at = NOW(), ended_by = 'hcm', end_reason = %s
+                                WHERE id = %s AND ended_at IS NULL''', (why, d['id']))
+                out['unmuted'].append(dict(d, end_reason=why, cluster_id=str(d['cluster_id'])))
+        systems = result.get('systems') or []
+        eols = [s['eol']['status'] for s in systems if s.get('eol')]
+        eol_status = next((e for e in ('eol', 'eol-soon', 'security-only', 'supported') if e in eols), None)
+        apps = result.get('apps') or []
+        counts = {'apps_outdated': sum(1 for a in apps if a.get('status') == 'outdated'), 'apps': len(apps),
+                  'nofix': sum(n.get('count') or 0 for n in result.get('nofix') or []),
+                  'unchecked': len(result.get('unchecked') or [])}
+        errors = '; '.join(result.get('notes') or []) if any(s.get('error') or s.get('not_ready') for s in systems) else None
+        cur.execute('''INSERT INTO vuln.vm_status (cluster_id, vm_uuid, vm_name, inventory_id, matched_at, data_version,
+                           systems, remediations, nofix, apps, notes, sources, counts, eol_status, error, unchecked, tags)
+                       VALUES (%s, %s, %s, %s, NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (cluster_id, vm_uuid) DO UPDATE SET vm_name = EXCLUDED.vm_name,
+                           inventory_id = EXCLUDED.inventory_id, matched_at = NOW(), data_version = EXCLUDED.data_version,
+                           systems = EXCLUDED.systems, remediations = EXCLUDED.remediations, nofix = EXCLUDED.nofix,
+                           apps = EXCLUDED.apps, notes = EXCLUDED.notes, sources = EXCLUDED.sources,
+                           counts = EXCLUDED.counts, eol_status = EXCLUDED.eol_status, error = EXCLUDED.error,
+                           unchecked = EXCLUDED.unchecked, tags = EXCLUDED.tags''',
+                    (cluster_id, vm_uuid, vm_name, inventory_id, result.get('data_version'), _json(systems),
+                     _json(result.get('remediations') or []), _json(result.get('nofix') or []), _json(apps),
+                     _json(result.get('notes') or []), _json(result.get('sources') or {}), _json(counts), eol_status, errors,
+                     _json(result.get('unchecked') or []), list(tags or [])))
+    return out
+
+
+def match_failed(cluster_id: str, vm_uuid: str, vm_name: Optional[str], inventory_id: int, error: str) -> None:
+    """The scanner could not match: keep the previous results, say why."""
+    _exec('''INSERT INTO vuln.vm_status (cluster_id, vm_uuid, vm_name, inventory_id, matched_at, error)
+             VALUES (%s, %s, %s, NULL, NOW(), %s)
+             ON CONFLICT (cluster_id, vm_uuid) DO UPDATE SET error = EXCLUDED.error, matched_at = NOW()''',
+          (cluster_id, vm_uuid, vm_name, error[:500]))
+
+
+def vm_counts(cluster_ids: list[str]) -> list[dict]:
+    """Per matched VM: open findings by severity (muted ones apart), known exploited, acknowledged, plus the
+    match's own counts (apps, no fix) and end of life."""
+    if not cluster_ids:
+        return []
+    rows = _all(f'''SELECT st.cluster_id::text AS cluster_id, st.vm_uuid, st.vm_name, st.matched_at, st.eol_status,
+                           st.error, st.counts, st.systems, st.inventory_id, st.unchecked,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted) AS open,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND f.severity = 'critical') AS critical,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND f.severity = 'high') AS high,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND f.severity = 'medium') AS medium,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND f.severity IN ('low', 'negligible', 'unknown')) AS low,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND (f.kev OR f.exploited)) AS kev,
+                           COUNT(f.id) FILTER (WHERE m.muted) AS muted,
+                           COUNT(f.id) FILTER (WHERE NOT m.muted AND m.acked) AS acked,
+                           MAX(f.epss) FILTER (WHERE NOT m.muted) AS epss_max
+                      FROM vuln.vm_status st
+                      LEFT JOIN vuln.findings f ON f.cluster_id = st.cluster_id AND f.vm_uuid = st.vm_uuid AND f.state <> 'fixed'
+                      LEFT JOIN LATERAL (SELECT {_MUTED} AS muted, {_ACKED} AS acked) m ON f.id IS NOT NULL
+                     WHERE st.cluster_id = ANY(%s::uuid[])
+                     GROUP BY st.cluster_id, st.vm_uuid''', (cluster_ids,))
+    for r in rows:
+        r['muted'] = r['muted'] or 0
+    return rows
+
+
+def vm_findings(cluster_id: str, vm_uuid: str, include_fixed: bool = False) -> dict:
+    st = _one('SELECT * FROM vuln.vm_status WHERE cluster_id = %s AND vm_uuid = %s', (cluster_id, vm_uuid))
+    cond = '' if include_fixed else "AND f.state <> 'fixed'"
+    rows = _all(f'''SELECT f.*, f.cluster_id::text AS cluster_id, {_MUTED} AS muted, {_ACKED} AS acked
+                      FROM vuln.findings f WHERE f.cluster_id = %s AND f.vm_uuid = %s {cond}
+                     ORDER BY f.state = 'fixed', f.kev DESC, f.severity = 'critical' DESC, f.severity = 'high' DESC,
+                              f.epss DESC NULLS LAST, f.cve''', (cluster_id, vm_uuid))
+    decisions = _all('''SELECT d.*, d.cluster_id::text AS cluster_id, d.folder_id::text AS folder_id FROM vuln.decisions d
+                         WHERE d.ended_at IS NULL AND (d.expires_at IS NULL OR d.expires_at > NOW())
+                           AND ((d.scope = 'vm' AND d.cluster_id = %s AND d.vm_uuid = %s)
+                             OR (d.scope = 'tag' AND d.cluster_id = %s AND d.tag = ANY(%s::text[]))
+                             OR (d.scope = 'cluster' AND d.cluster_id = %s)
+                             OR (d.scope = 'folder' AND d.folder_id = (SELECT folder_id FROM config.clusters WHERE cluster_id = %s)))''',
+                     (cluster_id, vm_uuid, cluster_id, list((st or {}).get('tags') or []), cluster_id, cluster_id))
+    if st:
+        st = dict(st, cluster_id=str(st['cluster_id']))
+    return {'status': st, 'findings': rows, 'decisions': decisions}
+
+
+def vm_status_tags(cluster_id: str, vm_uuid: str) -> list[str]:
+    r = _one('SELECT tags FROM vuln.vm_status WHERE cluster_id = %s AND vm_uuid = %s', (cluster_id, vm_uuid))
+    return list((r or {}).get('tags') or [])
+
+
+def finding_exists(cluster_id: str, vm_uuid: str, cve: str, product: str) -> Optional[dict]:
+    return _one('''SELECT * FROM vuln.findings WHERE cluster_id = %s AND vm_uuid = %s AND cve = %s AND product = %s''',
+                (cluster_id, vm_uuid, cve, product))
+
+
+def add_decision(d: dict) -> dict:
+    """A new acknowledgement or mute; an active one of the same kind on the same scope is replaced."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('''UPDATE vuln.decisions SET ended_at = NOW(), ended_by = %s, end_reason = 'replaced'
+                        WHERE ended_at IS NULL AND kind = %s AND cve = %s AND product = %s AND scope = %s
+                          AND cluster_id = %s AND vm_uuid IS NOT DISTINCT FROM %s AND folder_id IS NOT DISTINCT FROM %s
+                          AND tag IS NOT DISTINCT FROM %s''',
+                    (d['created_by'], d['kind'], d['cve'], d['product'], d['scope'], d['cluster_id'], d.get('vm_uuid'),
+                     d.get('folder_id'), d.get('tag')))
+        cur.execute('''INSERT INTO vuln.decisions (kind, cluster_id, scope, vm_uuid, folder_id, tag, cve, product, reason,
+                           due_date, expires_at, severity_at, kev_at, created_by, author_rank, author_node, checks,
+                           verify_state)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *''',
+                    (d['kind'], d['cluster_id'], d['scope'], d.get('vm_uuid'), d.get('folder_id'), d.get('tag'), d['cve'],
+                     d['product'], d.get('reason'), d.get('due_date'), d.get('expires_at'), d.get('severity_at'),
+                     d.get('kev_at'), d['created_by'], d['author_rank'], d.get('author_node'),
+                     _json(d['checks']) if d.get('checks') else None, 'pending' if d.get('checks') else None))
+        return dict(cur.fetchone())
+
+
+def get_decision(decision_id: int) -> Optional[dict]:
+    r = _one('SELECT * FROM vuln.decisions WHERE id = %s', (decision_id,))
+    return dict(r, cluster_id=str(r['cluster_id']), folder_id=str(r['folder_id']) if r['folder_id'] else None) if r else None
+
+
+def end_decision(decision_id: int, by: str, reason: str = 'lifted') -> bool:
+    return _exec('''UPDATE vuln.decisions SET ended_at = NOW(), ended_by = %s, end_reason = %s
+                     WHERE id = %s AND ended_at IS NULL''', (by, reason, decision_id)) > 0
+
+
+def expire_decisions() -> list[dict]:
+    """Mutes past their expiry end; returned for the audit trail and mails."""
+    rows = _all('''UPDATE vuln.decisions SET ended_at = NOW(), ended_by = 'hcm', end_reason = 'expired'
+                    WHERE kind = 'mute' AND ended_at IS NULL AND expires_at <= NOW() RETURNING *''')
+    return [dict(r, cluster_id=str(r['cluster_id'])) for r in rows]
+
+
+def decisions_to_remind(days: int = 7) -> list[dict]:
+    rows = _all('''UPDATE vuln.decisions SET reminded_at = NOW()
+                    WHERE kind = 'mute' AND ended_at IS NULL AND reminded_at IS NULL
+                      AND expires_at <= NOW() + make_interval(days => %s) RETURNING *''', (days,))
+    return [dict(r, cluster_id=str(r['cluster_id'])) for r in rows]
+
+
+def notes_for(cluster_id: str, vm_uuid: str, cve: Optional[str] = None, product: Optional[str] = None) -> list[dict]:
+    cond, args = '', [cluster_id, vm_uuid]
+    if cve:
+        cond += ' AND cve = %s'
+        args.append(cve)
+    if product:
+        cond += ' AND product = %s'
+        args.append(product)
+    return [dict(r, cluster_id=str(r['cluster_id']), author_node=str(r['author_node']) if r['author_node'] else None)
+            for r in _all(f'SELECT * FROM vuln.notes WHERE cluster_id = %s AND vm_uuid = %s {cond} ORDER BY id', args)]
+
+
+def add_note(n: dict) -> dict:
+    return _one('''INSERT INTO vuln.notes (cluster_id, vm_uuid, cve, product, text, author, author_rank, author_node)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *''',
+                (n['cluster_id'], n['vm_uuid'], n['cve'], n['product'], n['text'], n['author'], n['author_rank'],
+                 n.get('author_node')))
+
+
+def get_note(note_id: int) -> Optional[dict]:
+    r = _one('SELECT * FROM vuln.notes WHERE id = %s', (note_id,))
+    return dict(r, cluster_id=str(r['cluster_id'])) if r else None
+
+
+def update_note(note_id: int, author: str, text: Optional[str]) -> bool:
+    if text is None:
+        return _exec('DELETE FROM vuln.notes WHERE id = %s AND author = %s', (note_id, author)) > 0
+    return _exec('UPDATE vuln.notes SET text = %s, updated_at = NOW() WHERE id = %s AND author = %s',
+                 (text, note_id, author)) > 0
+
+
+def scan_health(cluster_ids: list[str]) -> list[dict]:
+    """Per VM that was ever tried: the newest scan, for the 'not scanned, with the reason' list."""
+    if not cluster_ids:
+        return []
+    return _all('''SELECT DISTINCT ON (cluster_id, vm_uuid) cluster_id::text AS cluster_id, vm_uuid, vm_name, status,
+                          detail, notes, finished_at, started_at, source
+                     FROM vuln.scans WHERE cluster_id = ANY(%s::uuid[])
+                    ORDER BY cluster_id, vm_uuid, id DESC''', (cluster_ids,))
+
+
+def audit(action: str, actor: str, detail: dict, cluster_id: Optional[str] = None, target: Optional[str] = None) -> None:
+    """A line in the access audit log (config.access_audit, shown in Settings → Audit) for what HCM did by
+    itself, e.g. lifting a mute when its CVE became known exploited. Filed under the cluster's folder."""
+    _exec('''INSERT INTO config.access_audit (actor, action, target, node_id, detail)
+             VALUES (%s, %s, %s, (SELECT folder_id FROM config.clusters WHERE cluster_id = %s), %s)''',
+          (actor, action, target or (f'vuln:{detail.get("cve")}' if detail.get('cve') else action), cluster_id,
+           _json(detail)))
+
+
+def queue_vuln_mail(kind: str, cluster_id: Optional[str], counts: dict, recipient: Optional[str] = None) -> None:
+    _exec('''INSERT INTO vuln.mail_queue (kind, folder_id, cluster_id, recipient, counts)
+             VALUES (%s, (SELECT folder_id FROM config.clusters WHERE cluster_id = %s), %s, %s, %s)''',
+          (kind, cluster_id, cluster_id, recipient, _json(counts)))
+
+
+# ----------------------------------------------------------- verified mitigations (backup/mitigations.py)
+def mutes_with_checks() -> list[dict]:
+    """Active mutes carrying mitigation checks, each with its VM's newest read (inventory and when it was read)."""
+    return _all("""SELECT d.id, d.cluster_id::text AS cluster_id, d.vm_uuid, d.cve, d.product, d.checks, d.created_at,
+                          d.created_by, d.verify_state, d.verified_at, r.inventory_id, r.read_at, r.vm_name, r.check_results
+                     FROM vuln.decisions d
+                     LEFT JOIN LATERAL (SELECT s.inventory_id, COALESCE(s.finished_at, s.started_at) AS read_at, s.vm_name,
+                                               s.check_results
+                                          FROM vuln.scans s
+                                         WHERE s.cluster_id = d.cluster_id AND s.vm_uuid = d.vm_uuid AND s.inventory_id IS NOT NULL
+                                         ORDER BY s.id DESC LIMIT 1) r ON TRUE
+                    WHERE d.checks IS NOT NULL AND d.ended_at IS NULL AND d.kind = 'mute'""")
+
+
+def set_verify(decision_id: int, state: str, detail: list, read_at) -> None:
+    _exec("""UPDATE vuln.decisions SET verify_state = %s, verify_detail = %s, verified_at = %s
+              WHERE id = %s AND ended_at IS NULL""", (state, _json(detail), read_at, decision_id))
+
+
+def end_mitigation(decision_id: int, detail: list, read_at) -> bool:
+    """The mitigation no longer holds in a read made after the mute: the mute ends, the finding counts again."""
+    return _exec("""UPDATE vuln.decisions SET verify_state = 'fails', verify_detail = %s, verified_at = %s,
+                           ended_at = NOW(), ended_by = 'hcm', end_reason = 'mitigation'
+                     WHERE id = %s AND ended_at IS NULL""", (_json(detail), read_at, decision_id)) > 0
+
+
+def is_muted(cluster_id: str, vm_uuid: str, cve: str, product: str) -> bool:
+    r = _one(f'''SELECT {_MUTED} AS m FROM (SELECT %s::uuid AS cluster_id, %s::text AS vm_uuid, %s::text AS cve,
+                                                  %s::text AS product) f''', (cluster_id, vm_uuid, cve, product))
+    return bool(r and r['m'])

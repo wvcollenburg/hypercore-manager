@@ -4,6 +4,9 @@ FROM python:3.12-slim-trixie
 
 WORKDIR /app
 
+# Debian's security fixes on top of the base image, which can lag behind them
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt constraints.txt ./
 # constraints.txt: every transitive package at the version this release was tested with
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 _BACKUP = os.path.join(os.path.dirname(__file__), '..', 'backup')
-_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'proxy_client', 'manifest_names',
+_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'vulnscan', 'vulnmatch', 'proxy_client', 'manifest_names',
           'policies', 'recurrence')
 
 
@@ -180,6 +180,20 @@ def test_run_member_records_the_notice(fdb, monkeypatch):
     fdb.runs[10] = _run(datetime(2026, 10, 21, 5, 0, tzinfo=AMS), datetime(2026, 10, 21, 6, 30, tzinfo=AMS))
     pol.run_member(10, 1, OCC)
     assert seen == [(10, 1, OCC)] and fdb.updates == [(5, {'notice': 'late'})]
+
+
+def test_a_plan_whose_vm_became_a_backup_proxy_is_paused_at_its_run_with_the_reason(monkeypatch):
+    calls = []
+    fake = types.SimpleNamespace(
+        get_schedule=lambda pid: {'id': pid, 'cluster_id': 'c', 'vm_uuid': 'px', 'vm_name': 'proxy', 'mode': 'incremental'},
+        is_proxy_vm=lambda c, u: u == 'px',
+        start_run=lambda pid, policy_id, occ: calls.append(('start', pid, policy_id)) or 9,
+        update_run=lambda rid, **k: calls.append(('update', rid, k['status'], k['message'])),
+        release_plan=lambda pid: calls.append(('release', pid)),
+        PROXY_NOT_BACKED_UP='not backed up: proxy')
+    monkeypatch.setattr(pol.jobs, 'db', fake)
+    pol.jobs.run_plan(4, 1, OCC)
+    assert calls == [('start', 4, 1), ('update', 9, 'SKIPPED', 'not backed up: proxy'), ('release', 4)], 'no backup started'
 
 
 def test_standalone_plans_keep_their_cron_job_and_members_do_not(monkeypatch):

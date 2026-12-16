@@ -8,7 +8,7 @@ import types
 import pytest
 
 _BACKUP = os.path.join(os.path.dirname(__file__), '..', 'backup')
-_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'proxy_client', 'manifest_names',
+_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'vulnscan', 'vulnmatch', 'proxy_client', 'manifest_names',
           'policies', 'recurrence')
 
 
@@ -46,7 +46,8 @@ def client(monkeypatch):
     monkeypatch.setitem(api.app.config, 'API_TOKEN', '')
     cluster = types.SimpleNamespace(cluster_id=CID, folder_id=FOLDER, folder_name='Prod', name='prod')
     monkeypatch.setattr(api.cluster_registry, 'get', lambda cid: cluster if cid == CID else None)
-    monkeypatch.setattr(api.jobs, 'client_for', lambda cid: _HC({'vm-1': {'uuid': 'vm-1', 'name': 'dc01'}}))
+    monkeypatch.setattr(api.jobs, 'client_for', lambda cid: _HC({'vm-1': {'uuid': 'vm-1', 'name': 'dc01'},
+                                                                 'px': {'uuid': 'px', 'name': 'hcm-proxy'}}))
     monkeypatch.setattr(api.jobs, 'location_for_cluster',
                         lambda cid: {'base': 'smb://nas/backups/Prod', 'user': 'svc', 'password': 'pw', 'share_name': 'NAS',
                                      'tenant': 'Prod', 'prune_path': None})
@@ -55,6 +56,7 @@ def client(monkeypatch):
     added = []
     fake = types.SimpleNamespace(
         get_proxies=lambda cid, enabled_only=False: [{'vm_uuid': 'px'}],
+        is_proxy_vm=lambda cid, u: u == 'px',
         add_schedule=lambda **k: added.append(k) or 7,
         folder_of_cluster=lambda cid: (True, FOLDER),
         folder_clusters=lambda f: [{'cluster_id': CID}],
@@ -88,6 +90,14 @@ def test_a_schedule_member_that_does_not_exist_is_refused(client):
     assert r.status_code == 404 and client.added == []
     r = client.post(f'/api/v1/policies/1/members?cluster={CID}', json={'cluster_id': CID, 'vm_uuid': 'vm-1', 'vm_name': 'spoofed'})
     assert r.status_code == 201 and client.added[0]['vm_name'] == 'dc01'
+
+
+def test_a_backup_proxy_vm_cannot_be_backed_up(client):
+    """It holds the key store: a lost proxy is redeployed, never restored (plans/PLAN-vuln-scan.md)."""
+    r = client.post('/api/v1/plans', json={'cluster_id': CID, 'vm_uuid': 'px', 'mode': 'incremental'})
+    assert r.status_code == 400 and 'proxies are not backed up' in r.get_json()['error']
+    r = client.post(f'/api/v1/policies/1/members?cluster={CID}', json={'cluster_id': CID, 'vm_uuid': 'px'})
+    assert r.status_code == 400 and client.added == []
 
 
 def test_an_import_cannot_use_a_saved_location_of_another_folder(client):
@@ -378,3 +388,163 @@ def test_uploads_left_by_an_earlier_run_are_voided_at_start(media_hc, monkeypatc
     assert api.sweep_media_uploads() == 2
     assert media_hc.deleted == ['22222222-2222-4222-8222-222222222222'], 'the ready ISO (it did arrive) is kept'
     assert up.rows == []
+
+
+# ------------------------------------------------------------------ vulnerability findings: decisions and notes
+_AUTH = {'created_by': 'ann', 'author': 'ann', 'author_rank': 'node', 'author_node': FOLDER}
+
+
+@pytest.fixture
+def vclient(client, monkeypatch):
+    saved = []
+    finding = {'severity': 'high', 'kev': False, 'exploited': False}
+    monkeypatch.setattr(api.db, 'finding_exists', lambda cid, vm, cve, product, raising=False: finding
+                        if (vm, cve, product) == ('vm-1', 'CVE-2026-1', 'openssl') else None, raising=False)
+    monkeypatch.setattr(api.db, 'add_decision', lambda d: saved.append(d) or dict(d, id=1), raising=False)
+    monkeypatch.setattr(api.db, 'add_note', lambda n: saved.append(n) or dict(n, id=2), raising=False)
+    client.saved = saved
+    return client
+
+
+def _mute(**kw):
+    return {'kind': 'mute', 'cluster_id': CID, 'vm_uuid': 'vm-1', 'cve': 'CVE-2026-1', 'product': 'openssl',
+            'reason': 'vendor', **_AUTH, **kw}
+
+
+def test_a_mute_needs_a_reason_and_an_expiry_within_a_year(vclient):
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(reason='because')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(expires_days=366)).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(expires_days=0)).status_code == 400
+    r = vclient.post('/api/v1/vulnscan/decisions', json=_mute())
+    assert r.status_code == 201
+    d = vclient.saved[-1]
+    assert (d['scope'], d['vm_uuid'], d['severity_at'], d['kev_at']) == ('vm', 'vm-1', 'high', False)
+    days = (d['expires_at'] - api.datetime.now(api.timezone.utc)).days
+    assert 89 <= days <= 90, 'default 90 days'
+
+
+def test_a_decision_needs_an_existing_finding_and_the_dashboards_author(vclient):
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(cve='CVE-2026-2')).status_code == 404
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(author_rank='god')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(author_node=None)).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(cve="x' OR 1=1")).status_code == 400
+    assert vclient.saved == []
+
+
+def test_a_folder_mute_takes_the_clusters_own_folder(vclient):
+    r = vclient.post('/api/v1/vulnscan/decisions', json=_mute(scope='folder', folder_id='ffffffff-0000-4000-8000-000000000009'))
+    assert r.status_code == 201
+    d = vclient.saved[-1]
+    assert d['folder_id'] == FOLDER and 'vm_uuid' not in d
+
+
+def test_an_acknowledgement_is_for_one_vm(vclient):
+    ack = {'kind': 'ack', 'cluster_id': CID, 'vm_uuid': 'vm-1', 'cve': 'CVE-2026-1', 'product': 'openssl', **_AUTH}
+    assert vclient.post('/api/v1/vulnscan/decisions', json=dict(ack, scope='cluster')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=dict(ack, due_date='soon')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=dict(ack, due_date='2027-01-31')).status_code == 201
+    assert vclient.saved[-1]['due_date'] == api.date(2027, 1, 31) and 'expires_at' not in vclient.saved[-1]
+
+
+def test_mitigation_checks_go_with_a_mitigated_mute_on_one_vm(vclient, monkeypatch):
+    chk = [{'kind': 'service_disabled', 'name': 'Spooler'}]
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(checks=chk)).status_code == 400, 'reason vendor'
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(reason='mitigated', scope='cluster', checks=chk)).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(reason='mitigated', checks=[{'kind': 'regedit', 'name': 'x'}])).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(reason='mitigated', checks=chk * 6)).status_code == 400
+    r = vclient.post('/api/v1/vulnscan/decisions', json=_mute(reason='mitigated', checks=[{'kind': 'service_disabled', 'name': ' Spooler ', 'x': 1}]))
+    assert r.status_code == 201 and vclient.saved[-1]['checks'] == chk, 'normalized: trimmed, unknown keys dropped'
+
+
+def test_a_tag_mute_names_one_of_the_vms_tags(vclient, monkeypatch):
+    monkeypatch.setattr(api.db, 'vm_status_tags', lambda cid, vm: ['fortigate', 'dmz'], raising=False)
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(scope='tag', tag='web')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(scope='tag')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/decisions', json=_mute(scope='tag', tag='fortigate')).status_code == 201
+    d = vclient.saved[-1]
+    assert (d['scope'], d['tag']) == ('tag', 'fortigate') and 'vm_uuid' not in d
+
+
+def test_notes(vclient):
+    note = {'cluster_id': CID, 'vm_uuid': 'vm-1', 'cve': 'CVE-2026-1', 'product': 'openssl', 'text': 'patch on Friday', **_AUTH}
+    assert vclient.post('/api/v1/vulnscan/notes', json=dict(note, text='')).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/notes', json=dict(note, text='x' * 4001)).status_code == 400
+    assert vclient.post('/api/v1/vulnscan/notes', json=dict(note, product='nginx')).status_code == 404
+    assert vclient.post('/api/v1/vulnscan/notes', json=note).status_code == 201
+    assert vclient.saved[-1]['author_rank'] == 'node'
+
+
+# ----------------------------------------------------------------------------- unlock keys (relayed, write-only)
+RP = '111111-222222-333333-444444-555555-666666-000000-121121'
+KID = '4A3B9C1D-2E5F-4071-8899-AABBCCDDEEFF'
+
+
+@pytest.fixture
+def keys(client, monkeypatch):
+    """Two proxy VMs with a key store, the built-in proxy (no store) and an old one; a fake proxy per id."""
+    proxies = [{'id': 1, 'name': 'pk1', 'version': '0.8.0', 'capabilities': {'keystore': True}},
+               {'id': 2, 'name': 'pk2', 'version': '0.8.0', 'capabilities': {'keystore': True}},
+               {'id': 3, 'name': 'builtin', 'version': '0.8.0', 'capabilities': {'keystore': False}},
+               {'id': 4, 'name': 'old', 'version': '0.7.1', 'capabilities': {}}]
+    calls, audits, stores = [], [], {1: [], 2: []}
+
+    class PC:
+        def __init__(self, pid): self.pid = pid
+        def _request(self, method, path, timeout=None, json=None, **kw):
+            calls.append((self.pid, method, path, json))
+            if method == 'GET':
+                return stores[self.pid]
+            if path == '/keys':
+                if json['secret'] != RP:
+                    raise api.ProxyError('proxy returned 400: not a BitLocker recovery password', {'error': 'not a BitLocker recovery password'})
+                stores[self.pid].append({'id': 'a' * 31 + str(self.pid), 'kind': 'bitlocker', 'key_id': KID, 'hint': '…121121'})
+                return {'result': 'added'}
+            if path == '/keys/import':
+                return {'dry_run': json['dry_run'], 'counts': {'imported': 1}, 'lines': [{'line': 2, 'ref': KID, 'result': 'imported'}]}
+            return {'deleted': path.rsplit('/', 1)[-1]}
+    api.db.get_proxies = lambda cid, enabled_only=False: proxies
+    api.db.get_proxy = lambda pid, with_secret=False: {'id': pid}
+    api.db.audit = lambda action, actor, detail, cid=None, target=None: audits.append((action, actor, detail, target))
+    monkeypatch.setattr(api.incremental, 'ensure_reachable', lambda p: p)
+    monkeypatch.setattr(api.incremental, 'proxy_client_for', lambda p: PC(p['id']))
+    return types.SimpleNamespace(calls=calls, audits=audits, stores=stores)
+
+
+def test_a_key_goes_to_every_proxy_with_a_key_store_and_is_never_returned_or_audited(client, keys):
+    r = client.post('/api/v1/vulnscan/keys', json={'cluster_id': CID, 'kind': 'bitlocker', 'key_id': KID, 'secret': RP,
+                                                   'updated_by': 'william'})
+    assert r.status_code == 200 and r.get_json()['ok'] and RP not in r.get_data(as_text=True)
+    assert sorted(c[0] for c in keys.calls) == [1, 2], 'not the built-in proxy, not one too old for a store'
+    action, actor, detail, target = keys.audits[0]
+    assert (action, actor, target) == ('vuln.key.add', 'william', f'vuln-key:{KID}') and RP not in repr(detail)
+    listed = client.get(f'/api/v1/vulnscan/keys?cluster={CID}').get_json()
+    assert len(listed['keys']) == 1 and listed['keys'][0]['missing_on'] == [] and len(listed['keys'][0]['held_by']) == 2
+    assert {p['name']: p.get('reason') for p in listed['proxies'] if not p['keystore']} == {'builtin': 'builtin', 'old': 'version'}
+    assert RP not in str(listed)
+
+
+def test_an_invalid_key_is_refused_once_and_a_cluster_without_a_key_proxy_says_so(client, keys):
+    r = client.post('/api/v1/vulnscan/keys', json={'cluster_id': CID, 'kind': 'bitlocker', 'key_id': KID, 'secret': '123'})
+    assert r.status_code == 400 and 'recovery password' in r.get_json()['error'] and not keys.audits
+    api.db.get_proxies = lambda cid, enabled_only=False: [{'id': 3, 'name': 'builtin', 'version': '0.8.0', 'capabilities': {'keystore': False}}]
+    r = client.post('/api/v1/vulnscan/keys', json={'cluster_id': CID, 'kind': 'bitlocker', 'key_id': KID, 'secret': RP})
+    assert r.status_code == 409 and 'built-in proxy' in r.get_json()['error']
+
+
+def test_key_deletes_stay_on_the_clusters_own_proxies(client, keys):
+    r = client.post('/api/v1/vulnscan/keys/delete', json={'cluster_id': CID, 'entries': [{'proxy_id': 3, 'id': 'a' * 32}]})
+    assert r.status_code == 400 and not keys.calls, 'the built-in proxy (or another cluster\'s) is never asked'
+    r = client.post('/api/v1/vulnscan/keys/delete', json={'cluster_id': CID, 'entries': [{'proxy_id': 1, 'id': '../x'}]})
+    assert r.status_code == 400
+    r = client.post('/api/v1/vulnscan/keys/delete', json={'cluster_id': CID, 'key_id': KID,
+                                                          'entries': [{'proxy_id': 1, 'id': 'a' * 32}, {'proxy_id': 2, 'id': 'b' * 32}]})
+    assert r.get_json()['ok'] and [c[2] for c in keys.calls] == [f"/keys/{'a' * 32}", f"/keys/{'b' * 32}"]
+    assert keys.audits[-1][0] == 'vuln.key.delete'
+
+
+def test_a_csv_dry_run_asks_one_proxy_and_an_import_all_with_the_clusters_vm_names(client, keys):
+    r = client.post('/api/v1/vulnscan/keys/import', json={'cluster_id': CID, 'csv': f'ID,Password\n{KID},{RP}\n'})
+    assert r.status_code == 200 and r.get_json()['dry_run'] and len(keys.calls) == 1 and not keys.audits
+    assert keys.calls[0][3]['vm_names'] == {'dc01': 'vm-1', 'hcm-proxy': 'px'}
+    r = client.post('/api/v1/vulnscan/keys/import', json={'cluster_id': CID, 'csv': f'ID,Password\n{KID},{RP}\n', 'dry_run': False})
+    assert len(keys.calls) == 3 and keys.audits[-1][0] == 'vuln.key.import' and RP not in repr(keys.audits)

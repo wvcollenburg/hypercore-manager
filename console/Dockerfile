@@ -3,7 +3,8 @@
 FROM python:3.12-slim-trixie
 
 # tesseract reads login prompts and lock-screen texts for the open console session check
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+# and Debian's security fixes on top of the base image, which can lag behind them
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

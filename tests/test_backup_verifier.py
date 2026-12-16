@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 _BACKUP = os.path.join(os.path.dirname(__file__), '..', 'backup')
-_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'proxy_client', 'manifest_names',
+_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'vulnscan', 'vulnmatch', 'proxy_client', 'manifest_names',
           'recurrence', 'verifier', 'policies', 'planner', 'predict')
 
 

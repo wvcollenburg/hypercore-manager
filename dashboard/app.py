@@ -61,6 +61,7 @@ from influxdb_client import InfluxDBClient
 import config_db
 import user_db
 import backup_scope
+import vuln_scope
 import vm_rows
 import rbac
 import access_db
@@ -2113,6 +2114,23 @@ _BACKUP_ROUTES = [
     ('POST',   r'flr/mounts/([0-9A-Za-z_-]+)/iso',        'backup.restore.file',   ('owner', 'mount')),
     ('POST',   r'flr/iso/(\d+)/eject',                    'backup.restore.file',   ('owner', 'restore')),
     ('DELETE', r'flr/mounts/([0-9A-Za-z_-]+)',            'backup.browse',         ('owner', 'mount')),
+    # vulnerability scan (plans/PLAN-vuln-scan.md); notes are narrowed per reader, decisions follow the hierarchy
+    ('GET',    r'vulnscan',                               'vuln.view',             'folder'),
+    ('PUT',    r'vulnscan',                               'vuln.manage',           'folder'),
+    ('GET',    r'vulnscan/overview',                      'vuln.view',             'folder_some'),
+    ('GET',    r'vulnscan/vm',                            'vuln.view',             'vm'),
+    ('GET',    r'vulnscan/scans',                         'vuln.view',             'some'),
+    ('GET',    r'vulnscan/sources',                       'vuln.view',             'any'),
+    ('POST',   r'vulnscan/sources/refresh',               'install.manage',        'root'),
+    ('POST',   r'vulnscan/scan',                          'vuln.manage',           'vm'),
+    ('POST',   r'vulnscan/match',                         'vuln.manage',           'any'),
+    ('GET',    r'vulnscan/keys',                          'vuln.keys.manage',      'cluster'),
+    ('POST',   r'vulnscan/keys(/delete|/import)?',        'vuln.keys.manage',      'cluster'),
+    ('POST',   r'vulnscan/decisions',                     'vuln.ack',              'vulndecide'),
+    ('POST',   r'vulnscan/decisions/(\d+)/end',           'vuln.ack',              'vulnend'),
+    ('POST',   r'vulnscan/notes',                         'vuln.note',             'vulnnote'),
+    ('PUT',    r'vulnscan/notes/(\d+)',                   'vuln.note',             ('owner', 'vuln_note')),
+    ('DELETE', r'vulnscan/notes/(\d+)',                   'vuln.note',             ('owner', 'vuln_note')),
 ]
 _BACKUP_ROUTES_RE = [(m.split('|'), re.compile(rx), perm, tgt) for m, rx, perm, tgt in _BACKUP_ROUTES]
 
@@ -2204,7 +2222,7 @@ def _backup_check(method: str, sub: str, cid: str, payload: dict | None):
     perm, tgt, m = route
     acc = _access()
     denied = (jsonify({'error': 'Access denied'}), 403)
-    payload = payload or {}
+    payload = payload if payload is not None else {}     # the same object: checks may fill it in (_vuln_check)
     body_cid = str(payload.get('cluster_id') or '') or cid
     if perm and not acc.held_anywhere(perm):
         return None, denied                          # deny first: input is only looked at for someone who may
@@ -2257,6 +2275,8 @@ def _backup_check(method: str, sub: str, cid: str, payload: dict | None):
             return None, denied
         why = _tag_guard(body_cid, vm, payload, str(payload.get('kind') or 'edit'))
         return None, ((jsonify({'error': why}), 403) if why else None)
+    if tgt in ('vulndecide', 'vulnnote', 'vulnend'):
+        return None, _vuln_check(tgt, sub, m, payload, body_cid, acc)
     if isinstance(tgt, tuple) and tgt[0] == 'owner':
         kind = tgt[1]
         where = tgt[2] if len(tgt) > 2 else 1
@@ -2280,6 +2300,75 @@ def _backup_check(method: str, sub: str, cid: str, payload: dict | None):
         # 404 rather than 403: do not confirm that another tenant's id exists
         return None, (None if ok else (jsonify({'error': 'Not found'}), 404))
     return None, (jsonify({'error': 'Not found'}), 404)
+
+
+def _vuln_user() -> str:
+    return session.get('username') or ('anonymous' if not _AUTH_ENABLED else '')
+
+
+def _vuln_check(tgt: str, sub: str, m, payload: dict, cid: str, acc):
+    """Acknowledge / mute / lift / note: the right on the VM (or on the whole cluster or folder for a wider mute),
+    and the author's place in the tree recorded by HCM, never taken from the browser. Returns an error or None."""
+    denied = (jsonify({'error': 'Access denied'}), 403)
+    user = _vuln_user()
+    for k in ('created_by', 'author', 'author_rank', 'author_node', 'by'):
+        payload.pop(k, None)
+    if tgt == 'vulnend':
+        try:
+            o = _backup_owner('vuln_decision', m.group(1))
+        except Exception as e:  # noqa: BLE001
+            return jsonify({'error': f'Backup service unreachable: {e}'}), 503
+        if not o or not o.get('active'):
+            return jsonify({'error': 'Not found'}), 404
+        perm = 'vuln.mute' if o.get('kind') == 'mute' else 'vuln.ack'
+        vm = o.get('vm_uuid')
+        if vm and not _can_vm('vuln.view', o['cluster_id'], vm):
+            return jsonify({'error': 'Not found'}), 404
+        if not vm and not acc.can('vuln.view', o['cluster_id']):
+            return jsonify({'error': 'Not found'}), 404
+        tags = _vm_tags(o['cluster_id'], vm) if vm and acc.vm_grants(o['cluster_id']) else ()
+        if not vuln_scope.may_lift(acc, perm, o, o['cluster_id'], vm, tags):
+            return jsonify({'error': 'set higher up in the tree than your access reaches: ask someone there'}), 403
+        payload['by'] = user
+        return None
+    vm = str(payload.get('vm_uuid') or '')
+    if not vm:
+        return jsonify({'error': 'vm_uuid required'}), 400
+    if tgt == 'vulnnote':
+        perm, scope = 'vuln.note', 'vm'
+    else:
+        perm = 'vuln.mute' if payload.get('kind') == 'mute' else 'vuln.ack'
+        scope = str(payload.get('scope') or 'vm')
+    if not _can_vm(perm, cid, vm):
+        return denied
+    tags = _vm_tags(cid, vm) if acc.vm_grants(cid) else ()
+    if scope == 'cluster' and not acc.can(perm, cid):
+        return denied
+    if scope == 'folder' and not acc.can(perm, node_id=acc.tree.cluster_folder.get(cid)):
+        return denied
+    if scope == 'tag':
+        tag = str(payload.get('tag') or '')
+        if tag not in (tags or _vm_tags(cid, vm)) or not vuln_scope.may_tag(acc, perm, cid, tag):
+            return denied
+        pos = vuln_scope.tag_position(acc, perm, cid, tag)
+    else:
+        pos = vuln_scope.position(acc, perm, cid, vm, tags)
+    if pos is None:
+        return denied
+    payload['author_rank'], payload['author_node'] = pos
+    payload['created_by' if tgt == 'vulndecide' else 'author'] = user
+    return None
+
+
+def _vuln_notes_narrow(data: dict, cid: str):
+    """A VM's findings answer: only the notes this user may read (own, peers, lower down)."""
+    if not isinstance(data, dict) or 'notes' not in data:
+        return data
+    acc = _access()
+    vm = str(request.args.get('vm') or '')
+    tags = _vm_tags(cid, vm) if acc.vm_grants(cid) else ()
+    data['notes'] = vuln_scope.visible_notes(data.get('notes') or [], acc, session.get('username') or None, cid, vm, tags)
+    return data
 
 
 def _narrow_backup(sub: str, data, scope, cid: str):
@@ -2382,7 +2471,7 @@ def backup_proxy(sub):
     if route is not None and route[1] not in ('root', 'any'):
         # a write acts on the cluster it names, never on the user's first one; a resource found by its id
         # ('owner') is checked on its own cluster, so it needs no cluster in the query, but may not name a wrong one
-        problem = _write_cluster_problem(g.hcm_perm, need=not isinstance(route[1], tuple))
+        problem = _write_cluster_problem(g.hcm_perm, need=not isinstance(route[1], tuple) and route[1] != 'vulnend')
         if problem is not None:
             return problem
     cid = _cluster_id()
@@ -2413,7 +2502,9 @@ def backup_proxy(sub):
     extra = [('cluster', cid)]
     if isinstance(scope, dict) and 'multi' in scope:          # the folder's clusters this user may see, checked above
         extra.append(('clusters', ','.join(sorted(scope['multi']))))
-    qs = urllib.parse.urlencode([(k, v) for k, v in request.args.items(multi=True) if k not in ('cluster', 'clusters', 'only')] + extra)
+    if request.method == 'DELETE' and sub.startswith('vulnscan/notes/'):
+        extra.append(('author', session.get('username') or ('anonymous' if not _AUTH_ENABLED else '')))
+    qs = urllib.parse.urlencode([(k, v) for k, v in request.args.items(multi=True) if k not in ('cluster', 'clusters', 'only', 'author')] + extra)
     body = None
     headers = {'Authorization': f'Bearer {token}'} if token else {}
     if payload is not None:
@@ -2442,8 +2533,10 @@ def backup_proxy(sub):
             payload['created_by'] = user
         if sub in ('restores', 'flr/mounts') or sub.endswith('/iso'):
             payload['requested_by'] = user
-        if sub == 'verification' or sub.startswith('test-plans'):
+        if sub == 'verification' or sub.startswith('test-plans') or sub == 'vulnscan' or sub.startswith('vulnscan/keys'):
             payload['updated_by'] = user
+        if request.method == 'PUT' and sub.startswith('vulnscan/notes/'):
+            payload['author'] = user                 # the backup service changes only the author's own note
         body = json.dumps(payload).encode()
         headers['Content-Type'] = 'application/json'
     if request.method == 'GET' and (sub.startswith('flr/mounts/') and sub.rsplit('/', 1)[-1] in ('file', 'zip')
@@ -2475,6 +2568,11 @@ def backup_proxy(sub):
         return Response(e.read(), status=e.code, mimetype='application/json')
     except Exception as e:
         return jsonify({'error': f'Backup service unreachable: {e}'}), 503
+    if request.method == 'GET' and sub == 'vulnscan/vm' and status == 200:
+        try:
+            return jsonify(_vuln_notes_narrow(json.loads(raw.decode() or 'null'), cid)), status
+        except ValueError:
+            return Response(raw, status=status, mimetype='application/json')
     sees_targets = _access().can('backup.targets.manage')
     media_lists = request.method == 'GET' and sub in ('vmedit/vm', 'vmedit/options') and status == 200
     if sees_targets and scope in (None, 'all') and not media_lists:
@@ -3923,7 +4021,7 @@ def _git(*args, timeout=10):
 # the services an update recreates: everything but the two databases, whose volumes and
 # config do not change on a release. Recreating them too is what the restart container did
 # when its own compose version hashed the config differently from the host's.
-_APP_SERVICES = ('collector', 'balancer', 'dashboard', 'sentinel', 'backup', 'console', 'proxy')
+_APP_SERVICES = ('collector', 'balancer', 'dashboard', 'sentinel', 'backup', 'console', 'proxy', 'scanner')
 _DB_SERVICES = ('influxdb', 'postgres')
 
 
@@ -4152,6 +4250,9 @@ threading.Thread(target=_update_check_daemon, daemon=True, name='hcm-update-chec
 # one, a row is claimed atomically so it is mailed once
 import verify_mail  # noqa: E402
 verify_mail.start()
+# mails about vulnerability findings (vuln_mail.py): counts and a link only
+import vuln_mail  # noqa: E402
+vuln_mail.start()
 
 
 def _apply_migrations_on_startup():

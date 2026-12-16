@@ -33,6 +33,7 @@ import zipfile
 import zlib
 from contextlib import ExitStack
 
+import devices
 import manifest
 
 log = logging.getLogger('proxy.mounts')
@@ -146,6 +147,10 @@ class Mount:
         self.skipped: list[dict] = []        # {name, reason}: partitions and volumes that were not mounted
         self.locked: list[dict] = []         # {name, kind, reason}: encrypted volumes no key opened
         self.keys: list[str] = []            # unlock keys, only while mounting (cleared afterwards)
+        # the scan's mounts may unlock with the proxy's stored keys (key store): such a mount serves the
+        # inventory only, never a directory listing or a file, whoever asks
+        self.stored_keys_vm: str | None = None
+        self.inventory_only = False
         self.cleanup: list[list[str]] = []   # commands to run in reverse on unmount
         self.stack = ExitStack()             # keeps nbd attachments alive
         self.created = time.time()
@@ -189,6 +194,10 @@ def parse_bitlk_dump(text: str) -> dict:
 
 class MountBusy(RuntimeError):
     """The mount is still being read by a download."""
+
+
+class InventoryOnly(PermissionError):
+    """A mount opened with the proxy's stored keys: the scan reads its inventory, nobody browses it."""
 
 
 class LockedVolumes(RuntimeError):
@@ -240,8 +249,9 @@ def _resolve_in_root(root: str, parts: list[str], max_links: int = 40) -> str:
 
 
 class MountManager:
-    def __init__(self, cfg, backend, mounter, run=subprocess.run, idle_seconds: int = 1800):
+    def __init__(self, cfg, backend, mounter, run=subprocess.run, idle_seconds: int = 1800, keystore=None):
         self.cfg, self.backend, self.mounter, self.run = cfg, backend, mounter, run
+        self.keystore = keystore
         self.idle_seconds = idle_seconds
         self.mounts: dict[str, Mount] = {}
         self._lock = threading.Lock()
@@ -270,19 +280,58 @@ class MountManager:
                 image = os.path.join(cdir, point['dir'], d['file'])
                 dev = m.stack.enter_context(self.backend.open_readonly(image))
                 self._attach_disk(m, dev, f'disk{di}', int(d.get('size') or 0))
-            if not m.filesystems:
-                if m.locked:
-                    raise LockedVolumes('encrypted volume(s) need a key: ' + ', '.join(
-                        f"{v['name']} ({v['kind']}{'' if v['reason'] == 'key needed' else ': ' + v['reason']})" for v in m.locked), m.locked)
-                raise RuntimeError(no_filesystem_error(m.skipped))
+            self._require_filesystems(m)
         except Exception:
             m.keys = []
             self._teardown(m)
             raise
+        return self._register(m, 'point mounted')
+
+    def mount_devices(self, device_uuids: list[str], keys: list[str] | None = None, wait_seconds: float = 120,
+                      stored_keys_vm: str | None = None) -> Mount:
+        """Mount the disks of a snapshot that the backup service cloned (read-only) onto this proxy's VM,
+        found by their uuid as /dev/disk/by-id/virtio-<uuid[:8]>. Same pipeline as a point: every partition
+        behind a private copy-on-write view, so nothing is ever written to the clone. Used by the
+        vulnerability scan, which reads a VM's inventory straight from a fresh snapshot.
+
+        stored_keys_vm: the VM the clones belong to, to unlock with the key store (BitLocker by key ID, LUKS
+        by this VM). Such a mount is inventory-only from the start, whether a stored key was needed or not."""
+        mid = uuidlib.uuid4().hex[:12]
+        m = Mount(mid, os.path.join(self.base, mid))
+        m.keys = [k.strip() for k in (keys or []) if k and k.strip()]
+        if stored_keys_vm:
+            m.stored_keys_vm, m.inventory_only = stored_keys_vm, True
+        os.makedirs(m.root, exist_ok=True)
+        try:
+            if not device_uuids:
+                raise RuntimeError('no devices given')
+            for di, u in enumerate(device_uuids, 1):
+                dev = devices.wait_for_device(u, wait_seconds, getattr(self.cfg, 'dev_dir', '/dev'))
+                if devices.is_read_only(dev) is False:
+                    # a writable clone would still be safe behind the COW view, but the backup service
+                    # always clones read-only: anything else means the wrong device
+                    raise RuntimeError(f'device {u[:8]} is writable; scan clones must be attached read-only')
+                self._attach_disk(m, dev, f'disk{di}', devices.device_size(dev))
+            self._require_filesystems(m)
+        except Exception:
+            m.keys = []
+            self._teardown(m)
+            raise
+        return self._register(m, 'devices mounted')
+
+    @staticmethod
+    def _require_filesystems(m: Mount) -> None:
+        if not m.filesystems:
+            if m.locked:
+                raise LockedVolumes('encrypted volume(s) need a key: ' + ', '.join(
+                    f"{v['name']} ({v['kind']}{'' if v['reason'] == 'key needed' else ': ' + v['reason']})" for v in m.locked), m.locked)
+            raise RuntimeError(no_filesystem_error(m.skipped))
+
+    def _register(self, m: Mount, what: str) -> Mount:
         m.keys = []
         with self._lock:
-            self.mounts[mid] = m
-        log.info('point mounted', extra={'mount': mid, 'filesystems': [f['name'] for f in m.filesystems]})
+            self.mounts[m.id] = m
+        log.info(what, extra={'mount': m.id, 'filesystems': [f['name'] for f in m.filesystems]})
         return m
 
     def _attach_disk(self, m: Mount, dev: str, disk_name: str, size_hint: int) -> None:
@@ -343,8 +392,13 @@ class MountManager:
         """Open an encrypted volume read-only with the first key that fits; a volume no key opens
         is listed in m.locked so the caller can ask for one."""
         ctype, kind = _ENCRYPTED[fstype]
-        if not m.keys:
-            m.locked.append(self._locked_entry(dev, name, kind, 'key needed'))
+        keys = list(m.keys)
+        if m.stored_keys_vm and self.keystore is not None:
+            ids = parse_bitlk_dump(_run(['cryptsetup', 'bitlkDump', dev], check=False, run=self.run, timeout=60))['key_ids'] \
+                if ctype == 'bitlk' else []
+            keys += [k for k in self.keystore.keys_for(key_ids=ids, vm=m.stored_keys_vm) if k not in keys]
+        if not keys:
+            m.locked.append(self._locked_entry(dev, name, kind, 'no stored key' if m.stored_keys_vm else 'key needed'))
             return
         dm = f'hcmflr-{m.id}-{name}-open'
         env = dict(os.environ, DM_DISABLE_UDEV='1')        # no udev in the container: cryptsetup must not wait for it
@@ -353,7 +407,7 @@ class MountManager:
         # name. BitLocker holds NTFS, which mounts read-only, so it opens read-only.
         mode = ['--readonly'] if ctype == 'bitlk' else []
         opened = False
-        for key in m.keys:
+        for key in keys:
             try:
                 r = self.run(['cryptsetup', 'open', *mode, '--type', ctype, dev, dm], input=key + '\n',
                              capture_output=True, text=True, timeout=120, env=env)
@@ -497,6 +551,9 @@ class MountManager:
 
     def _resolve(self, m: Mount, path: str) -> tuple[dict | None, str]:
         """'/<fs name>/rest' -> (filesystem, absolute path inside its mount point); '/' -> (None, '')"""
+        if m.inventory_only:
+            raise InventoryOnly('this mount was opened for the vulnerability scan with stored keys: its files '
+                                'cannot be listed or downloaded')
         parts = [p for p in (path or '/').split('/') if p and p not in ('.', '..')]
         if not parts:
             return None, ''

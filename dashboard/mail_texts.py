@@ -11,6 +11,14 @@ LANGS = ('en', 'nl', 'de', 'fr')
 
 TEXTS: dict[str, dict[str, tuple[str, str]]] = {
     'en': {
+        'vuln_new': ('HyperCore Manager: new critical vulnerabilities in {folder}',
+                 'The latest vulnerability check found new findings that need attention in {folder}:\n\nVMs: {vms}\nKnown to be exploited: {kev}\nCritical: {critical}\nKnown to be exploited, not checkable by the scan (check by hand): {unchecked}\n\nThe details are in HyperCore Manager under Vulnerabilities (they are not sent by mail):\n\n{link}\n\nYou receive this as the closest administrator of this folder.\n'),
+        'vuln_unmuted': ('HyperCore Manager: muted findings are open again in {folder}',
+                 '{n} finding(s) you muted in {folder} are open again: HyperCore Manager lifted the mute because the risk went up (the vulnerability is now known to be exploited, or its severity rose).\n\nLook at them in HyperCore Manager under Vulnerabilities:\n\n{link}\n'),
+        'vuln_mitigation': ('HyperCore Manager: a mitigation no longer holds in {folder}',
+                 '{n} mitigation(s) in {folder} no longer hold in the latest read of the VM (a service enabled again, a firewall rule removed or disabled, a program installed again). Their mutes are lifted: the findings count and are mailed again.\n\nLook at them in HyperCore Manager under Vulnerabilities:\n\n{link}\n\nYou receive this because you set the mute, or as the closest administrator of this folder.\n'),
+        'vuln_expiring': ('HyperCore Manager: mutes in {folder} end within a week',
+                 '{n} mute(s) you set in {folder} end within a week. After that the findings count and are mailed again.\n\nFix them, or mute them again with a reason, in HyperCore Manager under Vulnerabilities:\n\n{link}\n'),
         'reset': ("Reset your HyperCore Manager password",
                   "Someone asked to reset the password of the HyperCore Manager account for this address.\n\n"
                   "Open this link to choose a new password:\n\n{link}\n\n"
@@ -64,6 +72,14 @@ TEXTS: dict[str, dict[str, tuple[str, str]]] = {
                  "If you can read this, mail from HyperCore Manager reaches you.\n"),
     },
     'nl': {
+        'vuln_new': ('HyperCore Manager: nieuwe kritieke kwetsbaarheden in {folder}',
+                 "De laatste kwetsbaarheidscontrole vond nieuwe bevindingen die aandacht nodig hebben in {folder}:\n\nVM's: {vms}\nBekend misbruikt: {kev}\nKritiek: {critical}\nBekend misbruikt, niet te controleren door de scan (controleer met de hand): {unchecked}\n\nDe details staan in HyperCore Manager onder Kwetsbaarheden (ze worden niet gemaild):\n\n{link}\n\nJe ontvangt dit als dichtstbijzijnde beheerder van deze map.\n"),
+        'vuln_unmuted': ('HyperCore Manager: gedempte bevindingen weer open in {folder}',
+                 '{n} bevinding(en) die je dempte in {folder} staan weer open: HyperCore Manager hief de demping op omdat het risico steeg (de kwetsbaarheid wordt nu aantoonbaar misbruikt, of de ernst ging omhoog).\n\nBekijk ze in HyperCore Manager onder Kwetsbaarheden:\n\n{link}\n'),
+        'vuln_mitigation': ('HyperCore Manager: een mitigatie geldt niet meer in {folder}',
+                 '{n} mitigatie(s) in {folder} gelden niet meer bij de laatste uitlezing van de VM (een service weer ingeschakeld, een firewallregel verwijderd of uitgeschakeld, een programma weer geïnstalleerd). De demping is opgeheven: de bevindingen tellen weer mee en worden weer gemaild.\n\nBekijk ze in HyperCore Manager onder Kwetsbaarheden:\n\n{link}\n\nJe ontvangt dit omdat je de demping instelde, of als dichtstbijzijnde beheerder van deze map.\n'),
+        'vuln_expiring': ('HyperCore Manager: dempingen in {folder} lopen binnen een week af',
+                 '{n} demping(en) die je instelde in {folder} lopen binnen een week af. Daarna tellen de bevindingen weer mee en worden ze weer gemaild.\n\nLos ze op, of demp ze opnieuw met een reden, in HyperCore Manager onder Kwetsbaarheden:\n\n{link}\n'),
         'reset': ("Je HyperCore Manager-wachtwoord herstellen",
                   "Iemand vroeg om het wachtwoord te herstellen van het HyperCore Manager-account met dit adres.\n\n"
                   "Open deze link om een nieuw wachtwoord te kiezen:\n\n{link}\n\n"
@@ -117,6 +133,14 @@ TEXTS: dict[str, dict[str, tuple[str, str]]] = {
                  "Als je dit kunt lezen, komt mail van HyperCore Manager bij je aan.\n"),
     },
     'de': {
+        'vuln_new': ('HyperCore Manager: neue kritische Schwachstellen in {folder}',
+                 'Die letzte Schwachstellenprüfung hat in {folder} neue Befunde gefunden, die Aufmerksamkeit brauchen:\n\nVMs: {vms}\nBekannt ausgenutzt: {kev}\nKritisch: {critical}\nBekannt ausgenutzt, vom Scan nicht prüfbar (von Hand prüfen): {unchecked}\n\nDie Details stehen in HyperCore Manager unter Schwachstellen (sie werden nicht gemailt):\n\n{link}\n\nSie erhalten dies als nächstgelegener Administrator dieses Ordners.\n'),
+        'vuln_unmuted': ('HyperCore Manager: stummgeschaltete Befunde in {folder} wieder offen',
+                 '{n} Befund(e), die Sie in {folder} stummgeschaltet haben, sind wieder offen: HyperCore Manager hat die Stummschaltung aufgehoben, weil das Risiko gestiegen ist (die Schwachstelle wird nun nachweislich ausgenutzt, oder ihr Schweregrad stieg).\n\nSehen Sie sie sich in HyperCore Manager unter Schwachstellen an:\n\n{link}\n'),
+        'vuln_mitigation': ('HyperCore Manager: eine Abschwächung greift in {folder} nicht mehr',
+                 '{n} Abschwächung(en) in {folder} greifen bei der letzten Auslesung der VM nicht mehr (ein Dienst wieder aktiviert, eine Firewall-Regel entfernt oder deaktiviert, ein Programm wieder installiert). Die Stummschaltung ist aufgehoben: Die Befunde zählen wieder und werden wieder gemailt.\n\nSehen Sie sie in HyperCore Manager unter Schwachstellen an:\n\n{link}\n\nSie erhalten dies, weil Sie die Stummschaltung gesetzt haben, oder als nächster Administrator dieses Ordners.\n'),
+        'vuln_expiring': ('HyperCore Manager: Stummschaltungen in {folder} enden innerhalb einer Woche',
+                 '{n} Stummschaltung(en), die Sie in {folder} gesetzt haben, enden innerhalb einer Woche. Danach zählen die Befunde wieder und werden wieder gemailt.\n\nBeheben Sie sie oder schalten Sie sie mit Begründung erneut stumm, in HyperCore Manager unter Schwachstellen:\n\n{link}\n'),
         'reset': ("Ihr HyperCore-Manager-Passwort zurücksetzen",
                   "Jemand hat das Zurücksetzen des Passworts für das HyperCore-Manager-Konto mit dieser Adresse angefordert.\n\n"
                   "Öffnen Sie diesen Link, um ein neues Passwort zu wählen:\n\n{link}\n\n"
@@ -170,6 +194,14 @@ TEXTS: dict[str, dict[str, tuple[str, str]]] = {
                  "Wenn Sie dies lesen können, erreicht Sie Mail von HyperCore Manager.\n"),
     },
     'fr': {
+        'vuln_new': ('HyperCore Manager : nouvelles vulnérabilités critiques dans {folder}',
+                 "La dernière vérification des vulnérabilités a trouvé de nouveaux constats à traiter dans {folder} :\n\nVM : {vms}\nExploitées connues : {kev}\nCritiques : {critical}\nExploitées connues, non vérifiables par l'analyse (à vérifier à la main) : {unchecked}\n\nLes détails sont dans HyperCore Manager, sous Vulnérabilités (ils ne sont pas envoyés par e-mail) :\n\n{link}\n\nVous recevez ce message en tant qu'administrateur le plus proche de ce dossier.\n"),
+        'vuln_unmuted': ('HyperCore Manager : des constats en sourdine sont rouverts dans {folder}',
+                 '{n} constat(s) que vous aviez mis en sourdine dans {folder} sont rouverts : HyperCore Manager a levé la sourdine car le risque a augmenté (la vulnérabilité est désormais exploitée, ou sa gravité a augmenté).\n\nConsultez-les dans HyperCore Manager, sous Vulnérabilités :\n\n{link}\n'),
+        'vuln_mitigation': ("HyperCore Manager : une atténuation ne tient plus dans {folder}",
+                 "{n} atténuation(s) dans {folder} ne tiennent plus lors de la dernière lecture de la VM (un service réactivé, une règle de pare-feu supprimée ou désactivée, un programme réinstallé). Leur mise en sourdine est levée : les constats comptent et sont de nouveau envoyés par mail.\n\nConsultez-les dans HyperCore Manager sous Vulnérabilités :\n\n{link}\n\nVous recevez ceci parce que vous avez mis la sourdine, ou en tant qu'administrateur le plus proche de ce dossier.\n"),
+        'vuln_expiring': ("HyperCore Manager : des mises en sourdine dans {folder} prennent fin d'ici une semaine",
+                 "{n} mise(s) en sourdine que vous avez définie(s) dans {folder} prennent fin d'ici une semaine. Ensuite, les constats sont de nouveau comptés et envoyés.\n\nCorrigez-les, ou remettez-les en sourdine avec une raison, dans HyperCore Manager, sous Vulnérabilités :\n\n{link}\n"),
         'reset': ("Réinitialiser votre mot de passe HyperCore Manager",
                   "Quelqu'un a demandé la réinitialisation du mot de passe du compte HyperCore Manager de cette adresse.\n\n"
                   "Ouvrez ce lien pour choisir un nouveau mot de passe :\n\n{link}\n\n"

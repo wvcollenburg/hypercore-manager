@@ -8,13 +8,14 @@ import importlib
 import json
 import os
 import random
+import shutil
 import sys
 import types
 
 import pytest
 
 _PROXY = os.path.join(os.path.dirname(__file__), '..', 'proxy')
-_CLASH = ('config', 'devices', 'copier', 'images', 'targets', 'manifest', 'identity', 'jobs', 'api', 'mounts', 'bench', 'support', 'log')
+_CLASH = ('config', 'devices', 'copier', 'images', 'targets', 'manifest', 'identity', 'jobs', 'api', 'mounts', 'regf', 'inventory', 'bench', 'support', 'keystore', 'checks', 'log')
 
 
 def _import():
@@ -1095,6 +1096,56 @@ def test_idle_mounts_are_swept_and_api_routes_work(flr):
     assert flr.mm.sweep_idle() == 1 and c.get(f'/mounts/{mid}/ls', headers=H).status_code == 404
 
 
+def _clone_device(flr, uuid, size=4 * MiB):
+    """A hot-added clone as the kernel shows it: /dev/disk/by-id/virtio-<uuid[:8]>."""
+    by_id = os.path.join(flr.cfg.dev_dir, 'disk', 'by-id'); os.makedirs(by_id, exist_ok=True)
+    path = os.path.join(by_id, f'virtio-{uuid[:8]}')
+    open(path, 'wb').truncate(size)
+    return path
+
+
+def test_clones_attached_to_the_proxy_mount_through_the_same_read_only_pipeline(flr):
+    """The vulnerability scan reads a VM's inventory from a fresh snapshot's clones attached to the proxy:
+    same partitions, same copy-on-write view, nothing from a target."""
+    a, b = 'aaaa1111-0000-0000-0000-000000000000', 'bbbb2222-0000-0000-0000-000000000000'
+    pa, pb = _clone_device(flr, a), _clone_device(flr, b)
+    m = flr.mm.mount_devices([a, b], wait_seconds=1)
+    assert [f['name'] for f in m.filesystems] == ['disk1-p1', 'disk1-p2', 'disk2-p1', 'disk2-p2']
+    cmds = flr.run.cmds
+    assert any(c[0] == 'sfdisk' and c[-1] == pa for c in cmds) and any(c[0] == 'sfdisk' and c[-1] == pb for c in cmds)
+    assert all('--read-only' in c for c in cmds if c[0] == 'losetup' and pa in c or c[0] == 'losetup' and pb in c), 'clone opened read-only'
+    assert any(c[0] == 'dmsetup' and c[1] == 'create' and ' snapshot /dev/loop' in c[-1] for c in cmds), 'copy-on-write overlay'
+    fh, _, _ = flr.mm.open_file(m.id, '/disk2-p2/etc/hostname'); assert fh.read() == b'exptest\n'; fh.close()
+    flr.mm.unmount(m.id)
+    assert not flr.mounter.released, 'no target was acquired, so none is released'
+    assert os.path.exists(pa), 'the clone itself is left alone (the backup service detaches it)'
+
+
+def test_a_clone_that_never_appears_or_is_writable_is_refused(flr, monkeypatch):
+    with pytest.raises(TimeoutError):
+        flr.mm.mount_devices(['cccc3333-0000-0000-0000-000000000000'], wait_seconds=0.1)
+    assert not flr.mm.mounts and not os.listdir(flr.mm.base), 'nothing left behind'
+    d = 'dddd4444-0000-0000-0000-000000000000'; _clone_device(flr, d)
+    monkeypatch.setattr(P.mounts.devices, 'is_read_only', lambda p: False)
+    with pytest.raises(RuntimeError, match='writable'):
+        flr.mm.mount_devices([d], wait_seconds=1)
+    with pytest.raises(RuntimeError, match='no devices'):
+        flr.mm.mount_devices([], wait_seconds=1)
+
+
+def test_mount_route_takes_devices_instead_of_a_point(flr):
+    app = P.api.create_app(flr.cfg, types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={}), flr.mm)
+    c = app.test_client(); H = {'Authorization': 'Bearer t0k'}
+    u = 'eeee5555-0000-0000-0000-000000000000'; _clone_device(flr, u)
+    r = c.post('/mounts', json={'devices': [u]}, headers=H)
+    assert r.status_code == 201, r.get_json()
+    mid = r.get_json()['id']
+    assert c.get(f'/mounts/{mid}/file?path=/disk1-p2/etc/hosts', headers=H).data == b'127.0.0.1 localhost\n'
+    assert c.delete(f'/mounts/{mid}', headers=H).status_code == 200
+    for bad in ({'devices': []}, {'devices': 'x'}, {'devices': [1]}):
+        assert c.post('/mounts', json=bad, headers=H).status_code == 400, bad
+
+
 def test_what_is_missing_is_named_in_the_404(flr):
     app = P.api.create_app(flr.cfg, types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={}), flr.mm)
     c = app.test_client(); H = {'Authorization': 'Bearer t0k'}
@@ -1646,6 +1697,25 @@ def test_update_hook_takes_a_pushed_image(tmp_path):
     assert not (drop / 'image.tar.part').exists()
 
 
+def test_an_image_larger_than_the_body_limit_still_gets_through(tmp_path):
+    """Proxy 0.8.0 caps request bodies at 8 MiB; the image push (hundreds of MiB) must not be capped, or no proxy
+    on that version could ever be updated by HyperCore Manager again."""
+    drop = tmp_path / 'update'; drop.mkdir()
+    cfg = P.config.Config(api_token='t0k', data_dir=str(tmp_path / 'data'), dev_dir=str(tmp_path / 'dev'), backend='file', update_dir=str(drop))
+    engine = P.jobs.Engine(cfg, P.images.FileBackend(), _FakeMounter(str(tmp_path / 'targets')))
+    client = P.api.create_app(cfg, engine).test_client()
+    H = {'Authorization': 'Bearer t0k'}
+    big = b'i' * (9 << 20)
+    assert client.post('/keys/import', data=big, headers={**H, 'Content-Type': 'application/json'}).status_code == 413, 'other routes keep the cap'
+    r = client.post('/update', data=big, headers={**H, 'X-Image-Tag': 'hcm-proxy:0.8.1'})
+    assert r.status_code == 202 and r.get_json()['bytes'] == len(big)
+    import time as _t
+    for _ in range(60):
+        if (drop / 'ready').exists(): break
+        _t.sleep(0.1)
+    assert (drop / 'image.tar').stat().st_size == len(big)
+
+
 def test_update_hook_absent_without_a_directory(stack):
     H = {'Authorization': 'Bearer t0k'}
     assert stack.client.get('/identity', headers=H).get_json()['capabilities']['update'] is False
@@ -1751,7 +1821,7 @@ def test_support_bundle_route_needs_the_token(tmp_path):
     r = c.get('/support/bundle', headers={'Authorization': 'Bearer t0k'})
     assert r.status_code == 200 and r.mimetype == 'application/zip' and 'attachment; filename="hcm-proxy-' in r.headers['Content-Disposition']
     assert r.data[:2] == b'PK'
-    assert P.identity.VERSION == '0.6.5'
+    assert P.identity.VERSION == '0.8.0'
 
 
 def test_the_proxy_keeps_a_rotating_log_file(tmp_path):
@@ -1995,3 +2065,814 @@ def test_a_netcheck_job_needs_no_backup_target(tmp_path):
     r = c.post('/jobs/netcheck', json={'mac': 'aa', 'probe': '10.0.0.9/24', 'targets': []}, headers=h)
     assert r.status_code in (200, 201, 202) and submitted == ['netcheck']
     assert c.post('/jobs/verify', json={'chain_dir': 'x', 'target': {}}, headers=h).status_code == 400
+
+
+# ----------------------------------------------------------------------------- vulnerability scan: inventory
+DPKG = """Package: libarchive13t64
+Status: install ok installed
+Architecture: amd64
+Source: libarchive
+Version: 3.7.2-2ubuntu0.9
+Description: multi-format archive
+ continuation line: Version: 9.9
+
+Package: linux-image-6.8.0-149-generic
+Status: install ok installed
+Source: linux-signed
+Version: 6.8.0-149.149
+Architecture: amd64
+
+Package: linux-image-6.8.0-100-generic
+Status: deinstall ok config-files
+Version: 6.8.0-100.100
+
+Package: libssl3t64
+Status: install ok installed
+Source: openssl (3.0.13-0ubuntu3.4)
+Version: 3.0.13-0ubuntu3.4
+Architecture: amd64
+"""
+
+
+def test_dpkg_status_keeps_installed_packages_with_their_source_package():
+    pk = P.inventory.parse_dpkg_status(DPKG)
+    assert [p['name'] for p in pk] == ['libarchive13t64', 'linux-image-6.8.0-149-generic', 'libssl3t64'], 'config-files leftovers are not installed'
+    assert pk[0] == {'name': 'libarchive13t64', 'version': '3.7.2-2ubuntu0.9', 'arch': 'amd64', 'source': 'libarchive', 'source_version': '3.7.2-2ubuntu0.9'}
+    assert (pk[2]['source'], pk[2]['source_version']) == ('openssl', '3.0.13-0ubuntu3.4')
+
+
+def test_apk_installed_and_os_release():
+    apk = 'C:Q1abc=\nP:musl\nV:1.2.5-r0\nA:x86_64\no:musl\n\nP:busybox\nV:1.36.1-r29\nA:x86_64\no:busybox\n'
+    assert [(p['name'], p['version'], p['source']) for p in P.inventory.parse_apk_installed(apk)] == [('musl', '1.2.5-r0', 'musl'), ('busybox', '1.36.1-r29', 'busybox')]
+    osr = P.inventory.parse_os_release('NAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04.1 LTS"\nVERSION_CODENAME=noble\n# x\n')
+    assert osr['ID'] == 'ubuntu' and osr['VERSION_ID'] == '24.04' and osr['VERSION_CODENAME'] == 'noble' and osr['PRETTY_NAME'] == 'Ubuntu 24.04.1 LTS'
+
+
+def _rpm_header(tags: dict) -> bytes:
+    """A header as rpm stores it in rpmdb.sqlite (big-endian index + data store)."""
+    import struct
+    index, store = b'', b''
+    for tag, val in tags.items():
+        if isinstance(val, int):
+            while len(store) % 4:
+                store += b'\0'
+            index += struct.pack('>IIiI', tag, 4, len(store), 1); store += struct.pack('>I', val)
+        else:
+            index += struct.pack('>IIiI', tag, 6, len(store), 1); store += val.encode() + b'\0'
+    return struct.pack('>II', len(tags), len(store)) + index + store
+
+
+def test_rpm_sqlite_database_is_read_without_rpm(tmp_path):
+    import sqlite3
+    db = tmp_path / 'rpmdb.sqlite'
+    con = sqlite3.connect(db); con.execute('CREATE TABLE Packages (hnum INTEGER PRIMARY KEY, blob BLOB)')
+    con.execute('INSERT INTO Packages (blob) VALUES (?)', (_rpm_header({1000: 'openssh', 1001: '8.7p1', 1002: '38.el9_4.1', 1022: 'x86_64', 1044: 'openssh-8.7p1-38.el9_4.1.src.rpm'}),))
+    con.execute('INSERT INTO Packages (blob) VALUES (?)', (_rpm_header({1000: 'shadow-utils', 1001: '4.9', 1002: '9.el9', 1003: 2, 1022: 'x86_64', 1044: 'shadow-utils-4.9-9.el9.src.rpm'}),))
+    con.execute('INSERT INTO Packages (blob) VALUES (?)', (_rpm_header({1000: 'gpg-pubkey', 1001: 'abc', 1002: '1'}),))
+    con.commit(); con.close()
+    os.chmod(db, 0o444)                                    # read-only like the guest's filesystem: no journal may be created
+    pk = P.inventory.parse_rpmdb_sqlite(str(db))
+    assert pk == [{'name': 'openssh', 'version': '0:8.7p1-38.el9_4.1', 'arch': 'x86_64', 'source': 'openssh', 'source_version': '0:8.7p1-38.el9_4.1'},
+                  {'name': 'shadow-utils', 'version': '2:4.9-9.el9', 'arch': 'x86_64', 'source': 'shadow-utils', 'source_version': '2:4.9-9.el9'}]
+    assert sorted(os.listdir(tmp_path)) == ['rpmdb.sqlite']
+    with pytest.raises(ValueError):
+        P.inventory.parse_rpm_header(b'\xff\xff\xff\xff\0\0\0\0')
+
+
+def _guest(tmp_path, name='g'):
+    root = tmp_path / name
+    (root / 'usr' / 'lib').mkdir(parents=True); (root / 'etc').mkdir(); (root / 'var' / 'lib' / 'dpkg').mkdir(parents=True)
+    (root / 'usr' / 'lib' / 'os-release').write_text('ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n')
+    os.symlink('../usr/lib/os-release', root / 'etc' / 'os-release')
+    (root / 'var' / 'lib' / 'dpkg' / 'status').write_text(DPKG)
+    return root
+
+
+def test_linux_inventory_kernels_services_firewall_and_notes(tmp_path):
+    root = _guest(tmp_path)
+    sd = root / 'etc' / 'systemd' / 'system'; (sd / 'multi-user.target.wants').mkdir(parents=True)
+    os.symlink('/lib/systemd/system/ssh.service', sd / 'multi-user.target.wants' / 'ssh.service')
+    os.symlink('/dev/null', sd / 'cups-browsed.service')
+    (root / 'etc' / 'nftables.conf').write_text('table inet filter { chain input { tcp dport 631 drop } }\n')
+    inv = P.inventory.collect([{'name': 'disk1-p2', 'fstype': 'ext4', 'mountpoint': str(root)}], str(tmp_path))
+    assert inv['notes'] == []
+    s = inv['systems'][0]
+    assert s['kind'] == 'linux' and s['os']['VERSION_CODENAME'] == 'noble' and s['package_manager'] == 'dpkg' and s['package_count'] == 3
+    assert s['kernels'] == ['6.8.0-149-generic'], 'only installed kernel images'
+    assert s['services'] == {'enabled': ['ssh.service'], 'masked': ['cups-browsed.service']}
+    assert s['firewall'][0]['path'] == '/etc/nftables.conf' and 'dport 631 drop' in s['firewall'][0]['text']
+    assert s['filesystem'] == 'disk1-p2'
+    assert not [d for d in os.listdir(tmp_path) if d.startswith('inventory-')], 'scratch directory removed'
+
+
+def test_guest_links_never_lead_the_inventory_out_of_the_guest(tmp_path):
+    """os-release or the package database pointing at the proxy's own files must read nothing of the proxy."""
+    secret = tmp_path / 'proxy-own'; secret.mkdir()
+    (secret / 'os-release').write_text('ID=proxy\n'); (secret / 'status').write_text(DPKG)
+    root = tmp_path / 'evil'; (root / 'etc').mkdir(parents=True); (root / 'var' / 'lib' / 'dpkg').mkdir(parents=True)
+    os.symlink(str(secret / 'os-release'), root / 'etc' / 'os-release')
+    os.symlink(str(secret / 'status'), root / 'var' / 'lib' / 'dpkg' / 'status')
+    inv = P.inventory.collect([{'name': 'd', 'fstype': 'ext4', 'mountpoint': str(root)}], str(tmp_path))
+    assert inv['systems'] == [] and inv['notes'] == ['no operating system found on any filesystem']
+
+
+def test_unsupported_or_missing_package_databases_are_named(tmp_path):
+    root = _guest(tmp_path, 'el8'); os.remove(root / 'var' / 'lib' / 'dpkg' / 'status')
+    (root / 'var' / 'lib' / 'rpm').mkdir(parents=True); (root / 'var' / 'lib' / 'rpm' / 'Packages').write_bytes(b'\0' * 64)
+    inv = P.inventory.collect([{'name': 'r', 'fstype': 'xfs', 'mountpoint': str(root)}], str(tmp_path))
+    assert inv['systems'][0]['package_manager'] == 'rpm' and inv['systems'][0]['packages'] == []
+    assert 'Berkeley DB' in inv['notes'][0]
+    os.remove(root / 'var' / 'lib' / 'rpm' / 'Packages')
+    inv = P.inventory.collect([{'name': 'r', 'fstype': 'xfs', 'mountpoint': str(root)}], str(tmp_path))
+    assert inv['notes'] == ['no package database found (dpkg, rpm or apk)']
+
+
+class _FakeHive:
+    """{key path: {value name: value}}; subkeys derived from the paths."""
+    def __init__(self, keys):
+        self.keys = keys
+    def values(self, path):
+        return dict(self.keys[path]) if path in self.keys else None
+    def subkeys(self, path):
+        pre = path.rstrip('\\') + '\\'
+        names = sorted({k[len(pre):].split('\\')[0] for k in self.keys if k.startswith(pre)})
+        return [(n, dict(self.keys.get(pre + n, {}))) for n in names]
+
+
+def _windows(tmp_path):
+    root = tmp_path / 'win'
+    cfg = root / 'WINDOWS' / 'system32' / 'Config'; cfg.mkdir(parents=True)         # case differs from the code's paths on purpose
+    (cfg / 'SOFTWARE').write_bytes(b'regf'); (cfg / 'system').write_bytes(b'regf')
+    for u in ('anna', 'Default'):
+        (root / 'Users' / u).mkdir(parents=True); (root / 'Users' / u / 'NTUSER.DAT').write_bytes(b'regf')
+    U = r'\Microsoft\Windows\CurrentVersion\Uninstall'
+    software = _FakeHive({
+        r'\Microsoft\Windows NT\CurrentVersion': {'ProductName': 'Windows Server 2016 Datacenter', 'EditionID': 'ServerDatacenter', 'CurrentBuild': '14393', 'UBR': 9140},
+        U + r'\{AAAA0000-1111-2222-3333-444455556666}': {'DisplayName': 'PuTTY release 0.74 (64-bit)', 'DisplayVersion': '0.74.0.0', 'Publisher': 'Simon Tatham', 'WindowsInstaller': 1},
+        U + r'\KB5005573': {'DisplayName': 'Update', 'ParentKeyName': 'Windows'},
+        U + r'\Hidden': {'DisplayName': 'component', 'SystemComponent': 1},
+        r'\WOW6432Node' + U + r'\Google Chrome': {'DisplayName': 'Google Chrome', 'DisplayVersion': '159.0.8154.59', 'Publisher': 'Google LLC'},
+        r'\Classes\Installer\UpgradeCodes\168AAE9C27B2FAF4F9EEEE1BDAF51DE5': {'0000AAAA11112222333344445555666' + '6': ''},
+        r'\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired': {'x': 1},
+        r'\Microsoft\Office\ClickToRun\Configuration': {'VersionToReport': '16.0.19127.20000', 'Platform': 'x64'},
+        r'\Microsoft\NET Framework Setup\NDP\v4\Full': {'Release': 528049, 'Version': '4.8.03761'},
+        r'\Policies\Microsoft\WindowsFirewall\FirewallRules': {'gpo1': 'v2.30|Action=Block|Dir=In|LPort=445|'},
+    })
+    system = _FakeHive({
+        r'\Select': {'Current': 2},
+        r'\ControlSet002\Control\Session Manager': {'PendingFileRenameOperations': ''},
+        r'\ControlSet002\Services\Spooler': {'Start': 4, 'Type': 16},
+        r'\ControlSet002\Services\NoStart': {'Type': 1},
+        r'\ControlSet002\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules': {'r1': 'v2.30|Action=Allow|Dir=In|LPort=3389|'},
+    })
+    user = _FakeHive({r'\Software' + U + r'\OneDriveSetup.exe': {'DisplayName': 'Microsoft OneDrive', 'DisplayVersion': '20.169.0823.0006'}})
+    opened = []
+
+    def open_hive(path, scratch, notes, label, replay=True):
+        opened.append((label, replay))
+        name = os.path.basename(path).upper()
+        if name == 'NTUSER.DAT':
+            if 'Default' in path:
+                raise OSError('damaged')
+            return user
+        return software if name == 'SOFTWARE' else system
+    return root, open_hive, opened
+
+
+def test_windows_inventory_from_the_hives(tmp_path):
+    root, open_hive, opened = _windows(tmp_path)
+    inv = P.inventory.collect([{'name': 'disk1-p2', 'fstype': 'ntfs', 'mountpoint': str(root)}], str(tmp_path), open_hive=open_hive)
+    s = inv['systems'][0]
+    assert s['kind'] == 'windows' and s['os']['ProductName'] == 'Windows Server 2016 Datacenter' and (s['os']['CurrentBuild'], s['os']['UBR']) == ('14393', 9140)
+    assert s['pending_reboot'] == {'windows_update': True, 'component_servicing': False, 'file_rename': False}, 'empty rename list = nothing pending'
+    apps = {a['name']: a for a in s['apps']}
+    assert set(apps) == {'PuTTY release 0.74 (64-bit)', 'Google Chrome', 'Microsoft OneDrive'}, 'updates and system components left out'
+    assert apps['PuTTY release 0.74 (64-bit)']['upgrade_code'] == '{C9EAA861-2B72-4FAF-9FEE-EEB1AD5FD15E}' and apps['PuTTY release 0.74 (64-bit)']['msi']
+    assert apps['Google Chrome']['scope'] == 'machine-32' and apps['Microsoft OneDrive'] == {
+        'scope': 'user', 'key': 'OneDriveSetup.exe', 'name': 'Microsoft OneDrive', 'version': '20.169.0823.0006', 'publisher': None, 'msi': False, 'profile': 'anna'}
+    assert s['profiles_read'] == 1 and inv['notes'] == ['profile Default: NTUSER.DAT not readable (OSError)'], 'one broken profile is a note'
+    assert s['services'] == [{'name': 'Spooler', 'start': 4, 'type': 16}], 'the current control set, services with a start type'
+    assert {(r['source'], r['id']) for r in s['firewall']} == {('local', 'r1'), ('gpo', 'gpo1')}
+    assert s['products']['office_c2r']['VersionToReport'] == '16.0.19127.20000' and s['products']['dotnet_framework']['release'] == 528049
+    assert s['products']['dotnet_framework']['v35'] is False and 'dotnet_files' not in s['products'], 'no runtime files on this disk'
+    assert opened[:2] == [('SOFTWARE', True), ('SYSTEM', True)] and all(not r for l, r in opened[2:]), 'profiles are read without log replay'
+
+
+def _pe(version, junk=b''):
+    """A minimal PE file: DOS header, PE header, one .rsrc section holding a VS_FIXEDFILEINFO."""
+    import struct
+    a, b, c, d = version
+    rsrc = junk + b'\xbd\x04\xef\xfe' + struct.pack('<III', 0x10000, (a << 16) | b, (c << 16) | d) + b'\0' * 40
+    dos = b'MZ' + b'\0' * 58 + struct.pack('<I', 64)
+    coff = b'PE\0\0' + struct.pack('<HHIIIHH', 0x8664, 1, 0, 0, 0, 0, 0)
+    ptr = 64 + len(coff) + 40
+    section = b'.rsrc\0\0\0' + struct.pack('<IIII', len(rsrc), 0x1000, len(rsrc), ptr) + b'\0' * 16
+    return dos + coff + section + rsrc
+
+
+def test_dotnet_runtimes_are_read_from_their_files(tmp_path):
+    v4 = tmp_path / 'Windows' / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319'
+    v2 = tmp_path / 'Windows' / 'Microsoft.NET' / 'framework' / 'V2.0.50727'     # case differs: NTFS ignores it
+    v4.mkdir(parents=True), v2.mkdir(parents=True)
+    (v4 / 'mscorlib.dll').write_bytes(_pe((4, 7, 4152, 0)))
+    (v4 / 'System.Web.dll').write_bytes(_pe((4, 7, 4101, 0), junk=b'\xbd\x04\xef\xfe' + b'\x01' * 8))  # a stray signature first
+    (v4 / 'msvcr120_clr0400.dll').write_bytes(_pe((12, 0, 52519, 0)))     # a C runtime in the same directory
+    (v4 / 'notes.txt').write_bytes(_pe((4, 9, 9999, 0)))
+    (v4 / 'broken.dll').write_bytes(b'MZ' + b'\0' * 10)
+    (v4 / 'link.dll').symlink_to('/etc/hosts')
+    (v2 / 'mscorwks.dll').write_bytes(_pe((2, 0, 50727, 8990)))
+    assert P.inventory.pe_file_version(str(v4 / 'mscorlib.dll')) == (4, 7, 4152, 0)
+    assert P.inventory.pe_file_version(str(v4 / 'broken.dll')) is None
+    out = P.inventory.dotnet_files(str(tmp_path))
+    assert out == {'v4': '4.7.4152.0', 'v4_files': 4, 'v2': '2.0.50727.8990', 'v2_files': 1}, \
+        'the newest 4.x version among the DLLs; other files, other majors and links left out'
+    assert P.inventory.dotnet_files(str(tmp_path / 'nothing')) == {}
+
+
+def test_guid_unpacking_and_a_filesystem_that_fails_is_a_note(tmp_path):
+    assert P.inventory.unpack_guid('168AAE9C27B2FAF4F9EEEE1BDAF51DE5') == '{C9EAA861-2B72-4FAF-9FEE-EEB1AD5FD15E}'
+    assert P.inventory.unpack_guid('nope') is None
+    root, _, _ = _windows(tmp_path)
+    def broken(*a):
+        raise RuntimeError('bad hive')
+    inv = P.inventory.collect([{'name': 'disk1-p2', 'fstype': 'ntfs', 'mountpoint': str(root)}], str(tmp_path), open_hive=broken)
+    assert inv['systems'] == [] and inv['notes'][0] == 'disk1-p2: inventory failed (RuntimeError: bad hive)'
+
+
+def test_inventory_route_on_a_mount(flr, tmp_path):
+    app = P.api.create_app(flr.cfg, types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={}), flr.mm)
+    c = app.test_client(); H = {'Authorization': 'Bearer t0k'}
+    u = 'ffff6666-0000-0000-0000-000000000000'; _clone_device(flr, u)
+    mid = c.post('/mounts', json={'devices': [u]}, headers=H).get_json()['id']
+    fs = flr.mm.mounts[mid].filesystems[1]['mountpoint']
+    g = _guest(tmp_path)
+    for rel in ('usr/lib/os-release', 'var/lib/dpkg/status'):
+        os.makedirs(os.path.dirname(os.path.join(fs, rel)), exist_ok=True); shutil.copy(g / rel, os.path.join(fs, rel))
+    os.symlink('../usr/lib/os-release', os.path.join(fs, 'etc', 'os-release'))
+    r = c.get(f'/mounts/{mid}/inventory', headers=H)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert [s['filesystem'] for s in body['systems']] == ['disk1-p2'] and body['systems'][0]['package_count'] == 3
+    assert c.get('/mounts/nope/inventory', headers=H).status_code == 404
+    assert c.get(f'/mounts/{mid}/inventory').status_code == 401
+    assert c.get(f'/mounts/{mid}/inventory?seconds=soon', headers=H).status_code == 400
+    seen = []
+    real = P.inventory.collect
+    P.api.inventory.collect = lambda fss, base, seconds=0: seen.append(seconds) or real(fss, base)
+    try:
+        for asked in ('120', '1', '99999'):
+            assert c.get(f'/mounts/{mid}/inventory?seconds={asked}', headers=H).status_code == 200
+    finally:
+        P.api.inventory.collect = real
+    assert seen == [120, 10, P.inventory.WINDOWS_SECONDS], 'the caller\'s time limit reaches the parser, within bounds'
+
+
+def test_windows_parsing_runs_in_a_limited_child_process(tmp_path):
+    """A guest's registry is untrusted input: a hive that blows up the parser costs that scan, not the proxy."""
+    notes = []
+    assert P.inventory.windows_isolated(str(tmp_path), str(tmp_path), notes) is None and notes == [], 'no hives: not Windows, no note'
+    cfg = tmp_path / 'Windows' / 'System32' / 'config'
+    cfg.mkdir(parents=True)
+    for h in ('SOFTWARE', 'SYSTEM'):
+        cfg.joinpath(h).write_bytes(_regf({}))
+    notes = []
+    assert P.inventory.windows_isolated(str(tmp_path), str(tmp_path), notes, memory=1 << 20) is None
+    assert notes and notes[0].startswith('Windows registry not read'), notes
+    notes = []
+    assert P.inventory.windows_isolated(str(tmp_path), str(tmp_path), notes, seconds=0) is None
+    assert notes == ['Windows registry not read: parsing took longer than 0 minutes']
+
+
+# ----------------------------------------------------------------------------- regf (registry hives)
+def _regf(tree: dict, minor: int = 5, mutate=None) -> bytes:
+    """A minimal hive file: {key: {'values': {name: (type, bytes)}, 'keys': {...}}} under an unnamed root.
+    Cells go into one hive bin; mutate(cells) may change a cell's bytes after layout to forge damage."""
+    import struct as st
+    cells = []                                                   # [offset, bytes]
+    end = 0x20                                                   # after the hbin header
+
+    def cell(payload: bytes) -> int:
+        nonlocal end
+        size = (len(payload) + 4 + 7) & ~7
+        off = end
+        cells.append([off, bytearray(st.pack('<i', -size) + payload + b'\0' * (size - 4 - len(payload)))])
+        end += size
+        return off
+
+    def value(name: str, vtype: int, data: bytes) -> int:
+        nm = name.encode('latin-1')
+        if len(data) <= 4:
+            dsize, doff = len(data) | 0x80000000, st.unpack('<I', data.ljust(4, b'\0'))[0]
+        else:
+            dsize, doff = len(data), cell(data)
+        return cell(b'vk' + st.pack('<HIIIHH', len(nm), dsize, doff, vtype, 1, 0) + nm)
+
+    def key(name: str, node: dict) -> int:
+        me = cell(bytes(0x4C + len(name)))                       # placed first: the root sits at a fixed offset
+        subs = [key(k, v) for k, v in node.get('keys', {}).items()]
+        vals = [value(k, *v) for k, v in node.get('values', {}).items()]
+        sublist = cell(b'lf' + st.pack('<H', len(subs)) + b''.join(st.pack('<I4s', o, b'\0' * 4) for o in subs)) if subs else 0xFFFFFFFF
+        vallist = cell(b''.join(st.pack('<I', o) for o in vals)) if vals else 0xFFFFFFFF
+        nm = name.encode('latin-1')
+        body = bytearray(0x4C)
+        body[0:2] = b'nk'
+        st.pack_into('<H', body, 2, 0x20)                        # compressed (latin-1) name
+        st.pack_into('<I', body, 0x14, len(subs))
+        st.pack_into('<I', body, 0x1C, sublist)
+        st.pack_into('<I', body, 0x24, len(vals))
+        st.pack_into('<I', body, 0x28, vallist)
+        st.pack_into('<H', body, 0x48, len(nm))
+        slot = next(c for c in cells if c[0] == me)
+        slot[1][4:4 + len(body) + len(nm)] = bytes(body) + nm
+        return me
+
+    root = key('ROOT', tree)
+    if mutate:
+        mutate(cells)
+        end = max(o + len(r) for o, r in cells)
+    size = (end + 4095) & ~4095
+    hbin = bytearray(size)
+    hbin[0:4] = b'hbin'
+    st.pack_into('<I', hbin, 8, size)
+    for off, raw in cells:
+        hbin[off:off + len(raw)] = raw
+    base = bytearray(4096)
+    base[0:4] = b'regf'
+    st.pack_into('<II', base, 4, 1, 1)                           # cleanly closed
+    st.pack_into('<IIII', base, 0x14, 1, minor, 0, 1)
+    st.pack_into('<II', base, 0x24, root, size)
+    st.pack_into('<I', base, 508, P.regf.base_checksum(base))
+    return bytes(base) + bytes(hbin)
+
+
+def _sz(s: str) -> tuple:
+    return 1, (s + '\0').encode('utf-16-le')
+
+
+def test_regf_reads_keys_values_and_types(tmp_path):
+    import struct as st
+    hive = _regf({'keys': {'Microsoft': {'keys': {'Windows NT': {'keys': {'CurrentVersion': {'values': {
+        'ProductName': _sz('Windows Server 2016 Datacenter'),
+        'CurrentBuildNumber': _sz('14393'),
+        'UBR': (4, st.pack('<I', 9140)),
+        'InstallTime': (11, st.pack('<Q', 1 << 40)),
+        'PendingFileRenameOperations': (7, '\\??\\C:\\a\0\0\\??\\C:\\b\0\0'.encode('utf-16-le')),
+        'Path/With/Slash': _sz('x'),
+        '': _sz('default'),
+        'Blob': (3, b'\x01\x02\x03'),
+    }}}}}}, 'Software/Odd': {'values': {'v': _sz('slash in a key name')}}}})
+    p = tmp_path / 'SOFTWARE'
+    p.write_bytes(hive)
+    h = P.regf.Hive.open(str(p))
+    v = h.values(r'\microsoft\WINDOWS NT\CurrentVersion')        # case-insensitive, like Windows
+    assert v['ProductName'] == 'Windows Server 2016 Datacenter' and v['CurrentBuildNumber'] == '14393'
+    assert v['UBR'] == 9140 and v['InstallTime'] == 1 << 40
+    assert v['PendingFileRenameOperations'] == ['\\??\\C:\\a', '\\??\\C:\\b']
+    assert v['Path/With/Slash'] == 'x' and v['(default)'] == 'default' and v['Blob'] == '010203'
+    assert h.values(r'\Software/Odd') == {'v': 'slash in a key name'}, "'/' is part of a key name, not a separator"
+    assert h.values(r'\Microsoft\Nope') is None and h.subkeys(r'\Nope') == []
+    assert [n for n, _ in h.subkeys('\\')] == ['Microsoft', 'Software/Odd']
+    assert [n for n, _ in h.subkeys(r'\Microsoft\Windows NT')] == ['CurrentVersion']
+
+
+def test_regf_big_data_values(tmp_path):
+    """Values over 16344 bytes live in 'db' segment cells (hive format 1.4 and later)."""
+    import struct as st
+    text = ''.join(chr(0x41 + i % 26) for i in range(12000))     # 24000 bytes in UTF-16
+    data = (text + '\0').encode('utf-16-le')
+    seg1, seg2 = data[:16344], data[16344:]
+    marker = 'BIGDATA'
+
+    def mutate(cells):
+        # swap the plain data cell of the value 'Big' for a db cell + segment list + two segments
+        big = next(c for c in cells if len(c[1]) - 4 >= len(data) and c[1][4:4 + len(data)] == data)
+        off = big[0]
+        end = max(o + len(r) for o, r in cells)
+        def put(payload):
+            nonlocal end
+            size = (len(payload) + 4 + 7) & ~7
+            o = end
+            cells.append([o, st.pack('<i', -size) + payload + b'\0' * (size - 4 - len(payload))])
+            end += size
+            return o
+        s1, s2 = put(seg1), put(seg2)
+        lst = put(st.pack('<II', s1, s2))
+        db = b'db' + st.pack('<HI', 2, lst)
+        big[1] = st.pack('<i', -16) + db + b'\0' * (12 - len(db))
+        cells[:] = [c for c in cells if c is not big] + [[off, big[1]]]
+    p = tmp_path / 'h'
+    p.write_bytes(_regf({'keys': {'K': {'values': {'Big': (1, data), 'Mark': _sz(marker)}}}}, mutate=mutate))
+    v = P.regf.Hive.open(str(p)).values(r'\K')
+    assert v['Big'] == text and v['Mark'] == marker
+
+
+def test_regf_damage_stays_local(tmp_path):
+    """The hive comes from a guest: bad offsets, wrong signatures and list loops raise RegfError or skip
+    one value, never read outside the file or loop forever."""
+    import struct as st
+    with pytest.raises(P.regf.RegfError):
+        P.regf.Hive(b'nope' + b'\0' * 5000)
+    short = tmp_path / 'short'
+    short.write_bytes(b'regf')
+    with pytest.raises(P.regf.RegfError):
+        P.regf.Hive.open(str(short))
+
+    def bad_value(cells):                                        # value 'Bad' points its data far outside the hive
+        for c in cells:
+            if c[1][4:6] == b'vk' and c[1][4 + 0x14:4 + 0x17] == b'Bad':
+                st.pack_into('<I', c[1], 4 + 4, 64)              # size 64: not inline
+                st.pack_into('<I', c[1], 4 + 8, 0x7FFFFFF0)
+    p = tmp_path / 'v'
+    p.write_bytes(_regf({'keys': {'K': {'values': {'Bad': _sz('long enough to need a cell'), 'Good': _sz('ok')}}}}, mutate=bad_value))
+    assert P.regf.Hive.open(str(p)).values(r'\K') == {'Good': 'ok'}, 'one damaged value is skipped, the rest read'
+
+    def fan_out(cells):                                          # root list -> ri x50 -> the same ri x50 ... -> the real lf:
+        lf = next(c for c in cells if c[1][4:6] == b'lf')        # no loop, yet 50**depth reads without the repeat guard
+        end = max(o + len(r) for o, r in cells)
+        prev = lf[0]
+        for _ in range(4):
+            cells.append([end, bytearray(st.pack('<i', -216) + b'ri' + st.pack('<H', 50) + st.pack('<I', prev) * 50 + b'\0' * 8)])
+            prev, end = end, end + 216
+        for c in cells:
+            if c[1][4:6] == b'nk' and c[1][4 + 0x4C:4 + 0x50] == b'ROOT':
+                st.pack_into('<I', c[1], 4 + 0x1C, prev)
+    def stray(cells):                                            # the root's list names a value cell as its second key
+        lf = next(c for c in cells if c[1][4:6] == b'lf')
+        vk = next(c for c in cells if c[1][4:6] == b'vk')
+        st.pack_into('<I', lf[1], 4 + 4 + 8, vk[0])
+    p = tmp_path / 'stray'
+    p.write_bytes(_regf({'keys': {'A': {'values': {'x': _sz('1')}}, 'B': {}, 'C': {}}}, mutate=stray))
+    h = P.regf.Hive.open(str(p))
+    assert [n for n, _ in h.subkeys('\\')] == ['A', 'C'] and len(h.skipped) == 1, 'the damaged key is skipped and counted'
+    p = tmp_path / 'fan'
+    p.write_bytes(_regf({'keys': {'A': {}}}, mutate=fan_out))
+    with pytest.raises(P.regf.RegfError):
+        P.regf.Hive.open(str(p)).subkeys('\\')
+
+
+def test_inventory_reads_real_hive_files(tmp_path):
+    """End to end on hive files (no stand-in): the child process reads SOFTWARE / SYSTEM / NTUSER.DAT with regf."""
+    import struct as st
+    cfg = tmp_path / 'Windows' / 'System32' / 'config'
+    cfg.mkdir(parents=True)
+    cfg.joinpath('SOFTWARE').write_bytes(_regf({'keys': {'Microsoft': {'keys': {
+        'Windows NT': {'keys': {'CurrentVersion': {'values': {'ProductName': _sz('Windows Server 2016 Standard'),
+                                                               'CurrentBuild': _sz('14393'), 'UBR': (4, st.pack('<I', 6529))}}}},
+        'Windows': {'keys': {'CurrentVersion': {'keys': {'Uninstall': {'keys': {
+            'PuTTY': {'values': {'DisplayName': _sz('PuTTY release 0.74'), 'DisplayVersion': _sz('0.74')}}}}}}}}}}}}))
+    cfg.joinpath('SYSTEM').write_bytes(_regf({'keys': {'Select': {'values': {'Current': (4, st.pack('<I', 1))}},
+                                                       'ControlSet001': {'keys': {'Services': {'keys': {
+                                                           'Spooler': {'values': {'Start': (4, st.pack('<I', 4)), 'Type': (4, st.pack('<I', 16))}}}}}}}}))
+    prof = tmp_path / 'Users' / 'alice'
+    prof.mkdir(parents=True)
+    prof.joinpath('NTUSER.DAT').write_bytes(_regf({'keys': {'Software': {'keys': {'Microsoft': {'keys': {'Windows': {'keys': {
+        'CurrentVersion': {'keys': {'Uninstall': {'keys': {'OneDriveSetup.exe': {'values': {
+            'DisplayName': _sz('Microsoft OneDrive'), 'DisplayVersion': _sz('23.1')}}}}}}}}}}}}}}))
+    notes = []
+    s = P.inventory.windows_isolated(str(tmp_path), str(tmp_path / 'scratch'), notes)
+    assert notes == [], notes
+    assert s['os']['ProductName'] == 'Windows Server 2016 Standard' and s['os']['UBR'] == 6529, s['os']
+    apps = {a['name']: a for a in s['apps']}
+    assert apps['PuTTY release 0.74']['version'] == '0.74'
+    assert apps['Microsoft OneDrive']['profile'] == 'alice' and s['profiles_read'] == 1
+    assert {'name': 'Spooler', 'start': 4, 'type': 16} in s['services']
+
+
+# ----------------------------------------------------------------------------- regf transaction log replay
+def _dirty(clean: bytes, seq: int = 100) -> bytes:
+    """`clean` with its base block marked as an interrupted write (primary = secondary + 1)."""
+    import struct as st
+    b = bytearray(clean)
+    st.pack_into('<II', b, 4, seq + 1, seq)
+    st.pack_into('<I', b, 508, P.regf.base_checksum(b))
+    return bytes(b)
+
+
+def _hvle(seq: int, hbins: int, pages: list, tear: bool = False) -> bytes:
+    import struct as st
+    refs = b''.join(st.pack('<II', off, len(pg)) for off, pg in pages)
+    body = refs + b''.join(pg for _, pg in pages)
+    size = (40 + len(body) + 511) & ~511
+    body = body.ljust(size - 40, b'\0')
+    h1 = P.regf.marvin32(body)
+    head = b'HvLE' + st.pack('<IIIIIQ', size, 0, seq, hbins, len(pages), h1)
+    h2 = P.regf.marvin32(head)
+    entry = bytearray(head + st.pack('<Q', h2) + body)
+    if tear:
+        entry[-1] ^= 0xFF                                        # a write that never finished
+    return bytes(entry)
+
+
+def _log(hive: bytes, entries: list[bytes]) -> bytes:
+    """A new-format log: the hive's base block (first sector, file type 6, sequence of its first entry), then entries."""
+    import struct as st
+    head = bytearray(hive[:512])
+    first = st.unpack_from('<I', entries[0], 12)[0] if entries else 1
+    st.pack_into('<II', head, 4, first, first)
+    st.pack_into('<I', head, 0x1C, 6)
+    st.pack_into('<I', head, 508, P.regf.base_checksum(head))
+    return bytes(head) + b''.join(entries)
+
+
+def _pages(hive: bytes) -> list:
+    return [(o, hive[4096 + o:4096 + o + 4096]) for o in range(0, len(hive) - 4096, 4096)]
+
+
+def _hbins(hive: bytes) -> int:
+    return len(hive) - 4096
+
+
+def test_marvin32_matches_windows():
+    """A real log entry header (sizes, sequence, hashes only) and the hash-2 Windows stored for it."""
+    head = bytes.fromhex('48764c45002e0000010000003f0800000030bd00020000008ab06b646104c2d7')
+    assert P.regf.marvin32(head) == 0xc6ee2d15579fd132
+    assert P.regf.base_checksum(b'\0' * 512) == 1, 'a zero checksum is stored as 1'
+
+
+def test_regf_replay_applies_log_entries_in_sequence(tmp_path):
+    old = _regf({'keys': {'K': {'values': {'v': _sz('before')}}}})
+    new = _regf({'keys': {'K': {'values': {'v': _sz('after')}}, 'Grown': {'values': {'x': _sz('y' * 3000)}}}})
+    assert len(new) > len(old)
+    hive = tmp_path / 'SYSTEM'
+    hive.write_bytes(_dirty(old, 100))
+    tmp_path.joinpath('SYSTEM.LOG1').write_bytes(_log(old, [_hvle(100, _hbins(new), _pages(new))]))
+    src, applied, note = P.regf.replay(str(hive), [str(tmp_path / 'SYSTEM.LOG1')], str(tmp_path / 'out'))
+    assert (applied, note) == (1, None) and src == str(tmp_path / 'out')
+    h = P.regf.Hive.open(src)
+    assert h.values(r'\K') == {'v': 'after'} and h.values(r'\Grown') == {'x': 'y' * 3000}, 'the hive grows with the log'
+    assert hive.read_bytes() == _dirty(old, 100), 'the guest file itself is never written'
+    assert P.regf._base_ok(open(src, 'rb').read(4096)), 'the replayed copy has a consistent base block'
+
+
+def test_regf_replay_order_follows_sequence_not_file_names(tmp_path):
+    """Windows alternates between LOG1 and LOG2; the newer entries may be in either. Applying them by
+    file name instead of by sequence lets an older page overwrite a newer one."""
+    v0, v1, v2 = (_regf({'keys': {'K': {'values': {'v': _sz(s)}}}}) for s in ('v0', 'v1', 'v2'))
+    hive = tmp_path / 'SOFTWARE'
+    hive.write_bytes(_dirty(v0, 7))
+    tmp_path.joinpath('SOFTWARE.LOG2').write_bytes(_log(v0, [_hvle(7, _hbins(v1), _pages(v1))]))
+    tmp_path.joinpath('SOFTWARE.LOG1').write_bytes(_log(v0, [_hvle(8, _hbins(v2), _pages(v2))]))
+    for order in (['LOG1', 'LOG2'], ['LOG2', 'LOG1']):
+        src, applied, _ = P.regf.replay(str(hive), [str(tmp_path / f'SOFTWARE.{x}') for x in order], str(tmp_path / 'out'))
+        assert applied == 2 and P.regf.Hive.open(src).values(r'\K') == {'v': 'v2'}, order
+
+
+def test_regf_replay_stops_where_windows_would(tmp_path):
+    v0, v1, v2 = (_regf({'keys': {'K': {'values': {'v': _sz(s)}}}}) for s in ('v0', 'v1', 'v2'))
+    hive, log, out = tmp_path / 'H', tmp_path / 'H.LOG1', str(tmp_path / 'out')
+
+    def run(base, entries, seq=None):
+        hive.write_bytes(base)
+        log.write_bytes(_log(v0, entries))
+        src, applied, note = P.regf.replay(str(hive), [str(log)], out)
+        return P.regf.Hive.open(src).values(r'\K')['v'], applied, note
+
+    assert run(_regf({'keys': {'K': {'values': {'v': _sz('v0')}}}}), [_hvle(1, _hbins(v1), _pages(v1))]) == ('v0', 0, None), \
+        'a cleanly closed hive ignores later log entries'
+    assert run(_dirty(v0, 5), [_hvle(5, _hbins(v1), _pages(v1)), _hvle(6, _hbins(v2), _pages(v2), tear=True)])[:2] == ('v1', 1), \
+        'a torn entry and everything after it are not applied'
+    assert run(_dirty(v0, 5), [_hvle(5, _hbins(v1), _pages(v1)), _hvle(7, _hbins(v2), _pages(v2))])[:2] == ('v1', 1), \
+        'a gap in the sequence ends the replay'
+    v, applied, note = run(_dirty(v0, 5), [_hvle(3, _hbins(v2), _pages(v2))])
+    assert (v, applied) == ('v0', 0) and 'no transaction log continues it' in note, 'a stale log is not applied'
+    v, applied, note = run(_dirty(v0, 5), [_hvle(5, _hbins(v1), [(1 << 30, b'\0' * 4096)])])
+    assert (v, applied) == ('v0', 0), 'a page outside the hive bins ends the replay'
+
+
+def test_inventory_replays_dirty_hives(tmp_path):
+    import struct as st
+
+    def software(build):
+        return _regf({'keys': {'Microsoft': {'keys': {'Windows NT': {'keys': {'CurrentVersion': {'values': {
+            'ProductName': _sz('Windows Server 2016 Standard'), 'CurrentBuild': _sz('14393'), 'UBR': (4, st.pack('<I', build))}}}}}}}})
+    cfg = tmp_path / 'Windows' / 'System32' / 'config'
+    cfg.mkdir(parents=True)
+    old, new = software(6529), software(9784)
+    cfg.joinpath('SOFTWARE').write_bytes(_dirty(old, 40))
+    cfg.joinpath('SOFTWARE.LOG1').write_bytes(_log(old, [_hvle(40, _hbins(new), _pages(new))]))
+    cfg.joinpath('SYSTEM').write_bytes(_dirty(_regf({'keys': {'Select': {'values': {'Current': (4, st.pack('<I', 1))}}}}), 9))
+    (tmp_path / 'scratch').mkdir()
+    notes = []
+    s = P.inventory.windows_isolated(str(tmp_path), str(tmp_path / 'scratch'), notes)
+    assert s['os']['UBR'] == 9784, 'the update only in the log is what the scan sees'
+    assert notes == ['SYSTEM: hive not cleanly closed and no transaction log continues it; read as last written'], notes
+
+
+# ----------------------------------------------------------------------------- key store
+GOOD_RP = '111111-222222-333333-444444-555555-666666-000000-121121'     # every group a multiple of 11, below 11 * 65536
+KID = '4A3B9C1D-2E5F-4071-8899-AABBCCDDEEFF'
+VM1 = '582b9334-b635-45e2-9349-8d812b7fa824'
+
+
+def test_recovery_passwords_and_key_ids_are_checked():
+    assert P.keystore.valid_recovery_password(GOOD_RP)
+    assert not P.keystore.valid_recovery_password('111111-222222-333333-444444-555555-666666-000000-121122'), 'not a multiple of 11'
+    assert not P.keystore.valid_recovery_password('999999-222222-333333-444444-555555-666666-777777-888888'), '11 * 65536 and above'
+    assert not P.keystore.valid_recovery_password('111111-222222')
+    assert P.keystore.normal_key_id('{' + KID.lower() + '}') == KID and P.keystore.normal_key_id('nope') is None
+
+
+def test_the_store_is_write_only_and_encrypted_at_rest(tmp_path):
+    ks = P.keystore.KeyStore(str(tmp_path))
+    r = ks.put({'kind': 'bitlocker', 'key_id': '{' + KID.lower() + '}', 'secret': GOOD_RP, 'comment': 'W11 C:'})
+    assert r['result'] == 'added' and r['key']['key_id'] == KID and r['key']['hint'] == '…121121'
+    assert ks.put({'kind': 'luks', 'vm': VM1, 'secret': 'correct horse'})['key']['hint'] == '13 characters'
+    listed = ks.list()
+    assert len(listed) == 2 and not any('secret' in e for e in listed), 'the list never carries a key'
+    assert GOOD_RP not in json.dumps(listed) and 'correct horse' not in json.dumps(listed)
+    raw = (tmp_path / P.keystore.STORE_FILE).read_bytes()
+    assert GOOD_RP.encode() not in raw and b'correct horse' not in raw, 'encrypted at rest'
+    assert oct(os.stat(tmp_path / P.keystore.KEY_FILE).st_mode & 0o777) == '0o600'
+    # same key ID again = replace; the same passphrase again = unchanged; a second passphrase for the VM = added
+    other = '000000-111111-222222-333333-444444-555555-666666-000000'
+    assert ks.put({'kind': 'bitlocker', 'key_id': KID, 'secret': other})['result'] == 'replaced'
+    assert ks.put({'kind': 'luks', 'vm': VM1, 'secret': 'correct horse'})['result'] == 'unchanged'
+    assert ks.put({'kind': 'luks', 'vm': VM1, 'secret': 'battery staple'})['result'] == 'added'
+    again = P.keystore.KeyStore(str(tmp_path))                  # a restart reads the file back
+    assert sorted(again.keys_for(key_ids=[KID.lower()], vm=VM1)) == sorted([other, 'correct horse', 'battery staple'])
+    assert all(e['last_used'] for e in again.list()), 'use is recorded'
+    assert again.keys_for(key_ids=['00000000-0000-0000-0000-000000000000']) == []
+    assert again.delete(listed[1]['id']) and not again.delete('nope')
+    with pytest.raises(P.keystore.KeyStoreError, match='recovery password'):
+        ks.put({'kind': 'bitlocker', 'key_id': KID, 'secret': '123'})
+    with pytest.raises(P.keystore.KeyStoreError, match='UUID'):
+        ks.put({'kind': 'luks', 'vm': 'RDS01', 'secret': 'x'})
+
+
+def test_the_proxy_in_hcms_own_stack_holds_no_keys(tmp_path):
+    ks = P.keystore.KeyStore(str(tmp_path), enabled=False)
+    with pytest.raises(P.keystore.KeyStoreDisabled, match='separate proxy VM'):
+        ks.put({'kind': 'luks', 'vm': VM1, 'secret': 'x'})
+    assert ks.keys_for(key_ids=[KID], vm=VM1) == [] and ks.summary() == {'enabled': False}
+    assert P.config.Config().keystore is True
+
+
+def test_csv_import_reports_per_line_without_echoing_a_key(tmp_path):
+    ks = P.keystore.KeyStore(str(tmp_path))
+    text = ('\ufeffComputer;ID;Recovery Password\n'
+            f'W11B;{{{KID}}};{GOOD_RP}\n'
+            f'W11B;{KID};{GOOD_RP}\n'                                    # same line twice
+            'W11C;not-a-guid;123\n'
+            '\n')
+    dry = ks.import_csv(text, dry_run=True)
+    assert dry['counts'] == {'imported': 1, 'duplicate': 1, 'invalid': 1}
+    assert [l['line'] for l in dry['lines']] == [2, 3, 4] and dry['lines'][0]['ref'] == KID
+    assert GOOD_RP not in json.dumps(dry) and '121121' not in json.dumps(dry), 'the report never shows a key'
+    assert ks.list() == [], 'a dry run stores nothing'
+    real = ks.import_csv(text, dry_run=False)
+    assert real['counts']['imported'] == 1 and len(ks.list()) == 1 and ks.list()[0]['comment'] == 'W11B'
+    luks = ks.import_csv('VM,Passphrase\nbtest05,open sesame\nghost,x\n', dry_run=False, vm_names={'BTEST05': VM1})
+    assert luks['counts'] == {'imported': 1, 'invalid': 1} and luks['lines'][0]['ref'] == VM1
+    assert 'no VM with that name' in luks['lines'][1]['reason'] and 'x' not in luks['lines'][1]['ref'].replace('ghost', '')
+    with pytest.raises(P.keystore.KeyStoreError, match='no key column'):
+        ks.import_csv('a,b\n1,2\n')
+
+
+def test_the_scan_unlocks_with_stored_keys_and_its_mount_serves_the_inventory_only(flr):
+    seen, good = _crypt_run(flr, good=GOOD_RP)
+    flr.mm.keystore = P.keystore.KeyStore(flr.cfg.data_dir)
+    flr.mm.keystore.put({'kind': 'bitlocker', 'key_id': KID, 'secret': good})
+    u = 'ffff6666-0000-0000-0000-000000000000'; _clone_device(flr, u)
+    plain = flr.mm.mount_devices([u], wait_seconds=1)
+    assert plain.locked and plain.locked[0]['reason'] == 'key needed', 'stored keys only when asked for'
+    flr.mm.unmount(plain.id)
+    flr.run.dms = []
+    m = flr.mm.mount_devices([u], wait_seconds=1, stored_keys_vm=VM1)
+    assert [f['name'] for f in m.filesystems] == ['disk1-p1', 'disk1-p2'] and m.inventory_only
+    assert good + '\n' in seen['inputs'] and not any(good in ' '.join(c) for c in seen['cmds'])
+    for call in (lambda: flr.mm.ls(m.id, '/'), lambda: flr.mm.open_file(m.id, '/disk1-p1/etc/hostname'),
+                 lambda: b''.join(flr.mm.iter_zip(m.id, ['/disk1-p1'])), lambda: flr.mm.iso_size(m.id, ['/disk1-p1'])):
+        with pytest.raises(P.mounts.InventoryOnly):
+            call()
+    app = P.api.create_app(flr.cfg, types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={}),
+                           flr.mm, keystore=flr.mm.keystore)
+    c = app.test_client(); H = {'Authorization': 'Bearer t0k'}
+    for path in (f'/mounts/{m.id}/ls?path=/', f'/mounts/{m.id}/file?path=/disk1-p1/etc/hostname',
+                 f'/mounts/{m.id}/zip?paths=/disk1-p1', f'/mounts/{m.id}/iso?paths=/disk1-p1'):
+        r = c.get(path, headers=H)
+        assert r.status_code == 403 and 'stored keys' in r.get_json()['error'], path
+    assert c.get(f'/mounts/{m.id}/inventory', headers=H).status_code == 200, 'the scan still reads it'
+    flr.mm.unmount(m.id)
+    # a point on a target (file-level recovery) never gets stored keys
+    r = c.post('/mounts', json={'target': {'uri': 'smb://nas/share/hcm'}, 'chain_dir': 'F/v_vm-1.chain', 'seq': 0, 'stored_keys_vm': VM1}, headers=H)
+    assert r.status_code == 400 and 'only with devices' in r.get_json()['error']
+
+
+def test_key_routes_never_return_a_key(tmp_path, flr):
+    ks = P.keystore.KeyStore(str(tmp_path / 'k'))
+    eng = types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={})
+    c = P.api.create_app(flr.cfg, eng, flr.mm, keystore=ks).test_client(); H = {'Authorization': 'Bearer t0k'}
+    assert c.post('/keys', json={'kind': 'bitlocker', 'key_id': KID, 'secret': GOOD_RP}).status_code == 401
+    r = c.post('/keys', json={'kind': 'bitlocker', 'key_id': KID, 'secret': GOOD_RP}, headers=H)
+    assert r.status_code == 200 and GOOD_RP not in r.get_data(as_text=True)
+    r = c.get('/keys', headers=H)
+    assert r.status_code == 200 and len(r.get_json()) == 1 and GOOD_RP not in r.get_data(as_text=True)
+    assert c.post('/keys', json={'kind': 'bitlocker', 'key_id': KID, 'secret': '1'}, headers=H).status_code == 400
+    r = c.post('/keys/import', json={'csv': f'ID,Password\n{KID},{GOOD_RP}\n'}, headers=H)
+    assert r.get_json()['dry_run'] is True and GOOD_RP not in r.get_data(as_text=True)
+    assert c.delete(f"/keys/{c.get('/keys', headers=H).get_json()[0]['id']}", headers=H).status_code == 200
+    assert c.delete('/keys/nope', headers=H).status_code == 404
+    off = P.api.create_app(flr.cfg, eng, flr.mm, keystore=P.keystore.KeyStore(str(tmp_path / 'o'), enabled=False)).test_client()
+    r = off.get('/keys', headers=H)
+    assert r.status_code == 409 and r.get_json()['keystore'] is False and 'separate proxy VM' in r.get_json()['error']
+
+
+# ----------------------------------------------------------------------------- mitigation checks (checks.py)
+def test_checks_that_could_read_secrets_are_refused():
+    V = P.checks.validate
+    ok = V({'id': 'a', 'kind': 'registry_value', 'key': r'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters',
+            'value': 'SMB1', 'op': 'equals', 'expect': '0'})
+    assert ok['hive'] == 'system' and ok['path'] == r'\CurrentControlSet\Services\LanmanServer\Parameters'
+    assert V({'kind': 'config_line', 'path': '/etc/pam.d/common-password', 'text': 'x  y', 'op': 'present'})['text'] == 'x y'
+    for bad, why in [
+        ({'kind': 'registry_value', 'key': r'HKLM\SECURITY\Policy', 'value': 'x', 'expect': '1'}, 'SOFTWARE or HKLM'),
+        ({'kind': 'registry_value', 'key': r'HKCU\Software\X', 'value': 'x', 'expect': '1'}, 'SOFTWARE or HKLM'),
+        ({'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon', 'value': 'DefaultPassword', 'expect': 'x'}, 'secret'),
+        ({'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon', 'value': 'DefaultUserName', 'expect': 'x'}, 'secret'),
+        ({'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\App', 'value': 'ClientSecret', 'expect': 'x'}, 'secret'),
+        ({'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\App', 'value': 'v', 'op': 'equals'}, 'expected value'),
+        ({'kind': 'config_line', 'path': '/etc/shadow', 'text': 'root:x', 'op': 'present'}, 'secrets'),
+        ({'kind': 'config_line', 'path': '/root/.ssh/authorized_keys', 'text': 'x', 'op': 'present'}, 'secrets'),
+        ({'kind': 'config_line', 'path': '/etc/ssl/private/site.key', 'text': 'x', 'op': 'present'}, 'secrets'),
+        ({'kind': 'config_line', 'path': '/etc/*/sshd_config', 'text': 'x', 'op': 'present'}, 'last part'),
+        ({'kind': 'config_line', 'path': 'etc/ssh/sshd_config', 'text': 'x', 'op': 'present'}, 'absolute'),
+        ({'kind': 'config_line', 'path': '/etc/../root/x', 'text': 'x', 'op': 'present'}, 'absolute'),
+        ({'kind': 'shell', 'cmd': 'id'}, 'kind'),
+    ]:
+        with pytest.raises(P.checks.CheckError, match=why):
+            V(bad)
+
+
+def test_registry_checks_answer_without_returning_the_value(tmp_path):
+    root, open_hive, _ = _windows(tmp_path)
+    reg = lambda i, key, value, op='equals', expect=None: P.checks.validate({'id': i, 'kind': 'registry_value', 'key': key, 'value': value, 'op': op, 'expect': expect})
+    checks = [reg('spooler', r'HKLM\SYSTEM\CurrentControlSet\Services\Spooler', 'Start', expect='4'),
+              reg('spooler_hex', r'HKLM\SYSTEM\CurrentControlSet\Services\Spooler', 'Start', expect='0x2'),
+              reg('build', r'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'EditionID', expect='serverdatacenter'),
+              reg('gone', r'HKLM\SOFTWARE\Policies\Nothing', 'X', op='absent'),
+              reg('missing', r'HKLM\SOFTWARE\Policies\Nothing', 'X', expect='1'),
+              reg('present', r'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'UBR', op='absent')]
+    inv = P.inventory.collect([{'name': 'disk1-p2', 'fstype': 'ntfs', 'mountpoint': str(root)}], str(tmp_path), open_hive=open_hive, checks=checks)
+    got = {k: (v['holds'], v['detail']) for k, v in inv['checks'].items()}
+    assert got['spooler'] == (True, r'HKLM\SYSTEM\CurrentControlSet\Services\Spooler\Start = 4'), 'CurrentControlSet = the current one (002 here)'
+    assert got['spooler_hex'] == (False, r'HKLM\SYSTEM\CurrentControlSet\Services\Spooler\Start: value differs from 0x2'), 'differs, the read value is not told'
+    assert got['build'][0] is True and got['gone'][0] is True
+    assert got['missing'] == (False, r'HKLM\SOFTWARE\Policies\Nothing\X: key not found') and got['present'][0] is False
+    assert '_checks' not in inv['systems'][0] and '9140' not in json.dumps(inv['checks']), 'answers stay out of the inventory'
+
+
+def test_config_line_checks_ignore_comments_and_cannot_tell_without_the_file(tmp_path):
+    root = _guest(tmp_path)
+    (root / 'etc' / 'ssh' / 'sshd_config.d').mkdir(parents=True)
+    (root / 'etc' / 'ssh' / 'sshd_config').write_text('#PermitRootLogin yes\n  Port   22\n')
+    (root / 'etc' / 'ssh' / 'sshd_config.d' / '50-hcm.conf').write_text('PermitRootLogin   no\n')
+    os.symlink('/etc/shadow', root / 'etc' / 'ssh' / 'sshd_config.d' / 'evil.conf')      # a link out of the guest is never read
+    line = lambda i, path, text, op='present': P.checks.validate({'id': i, 'kind': 'config_line', 'path': path, 'text': text, 'op': op})
+    checks = [line('port', '/etc/ssh/sshd_config', 'port 22'),
+              line('root_main', '/etc/ssh/sshd_config', 'PermitRootLogin yes', 'absent'),
+              line('root_d', '/etc/ssh/sshd_config.d/*.conf', 'permitrootlogin no'),
+              line('typo', '/etc/ssh/sshd_confg', 'x', 'absent'),
+              P.checks.validate({'id': 'reg', 'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\X', 'value': 'v', 'op': 'absent'})]
+    inv = P.inventory.collect([{'name': 'r', 'fstype': 'ext4', 'mountpoint': str(root)}], str(tmp_path), checks=checks)
+    c = inv['checks']
+    assert c['port']['holds'] is True and c['root_main']['holds'] is True, 'a commented line does not count'
+    assert c['root_d'] == {'holds': True, 'detail': '/etc/ssh/sshd_config.d/*.conf: line present'}
+    assert c['typo'] == {'holds': None, 'detail': '/etc/ssh/sshd_confg: file not found'}, 'a wrong path never makes "absent" hold'
+    assert c['reg'] == {'holds': None, 'detail': 'no Windows system read'}
+
+
+def test_the_inventory_route_answers_checks_and_refuses_too_many(flr):
+    app = P.api.create_app(flr.cfg, types.SimpleNamespace(backend=P.images.FileBackend(), list=lambda: [], get=lambda i: None, jobs={}), flr.mm)
+    c = app.test_client(); H = {'Authorization': 'Bearer t0k'}
+    m = flr.mm.mount({'uri': 'smb://nas/share/hcm'}, 'F/v_vm-1.chain', 0)
+    body = {'seconds': 60, 'checks': [{'id': 'h', 'kind': 'config_line', 'path': '/etc/hostname', 'text': 'exptest', 'op': 'present'},
+                                     {'id': 's', 'kind': 'config_line', 'path': '/etc/shadow', 'text': 'root', 'op': 'present'}]}
+    r = c.post(f'/mounts/{m.id}/inventory', json=body, headers=H)
+    assert r.status_code == 200
+    got = r.get_json()['checks']
+    assert got['s']['holds'] is None and got['s']['detail'].startswith('refused:'), 'a refused check never fails the read'
+    assert c.get(f'/mounts/{m.id}/inventory?seconds=60', headers=H).status_code == 200 and 'checks' not in c.get(f'/mounts/{m.id}/inventory', headers=H).get_json()
+    r = c.post(f'/mounts/{m.id}/inventory', json={'checks': [body['checks'][0]] * 26}, headers=H)
+    assert r.status_code == 400
+    flr.mm.unmount(m.id)
+
+
+def test_registry_checks_run_in_the_limited_child_on_real_hives(tmp_path):
+    import struct as st
+    cfg = tmp_path / 'Windows' / 'System32' / 'config'; cfg.mkdir(parents=True)
+    cfg.joinpath('SOFTWARE').write_bytes(_regf({'keys': {'Policies': {'keys': {'Hcm': {'values': {'Mode': _sz('Strict')}}}}}}))
+    cfg.joinpath('SYSTEM').write_bytes(_regf({'keys': {'Select': {'values': {'Current': (4, st.pack('<I', 1))}},
+                                                       'ControlSet001': {'keys': {'Services': {'keys': {'LanmanServer': {'keys': {'Parameters': {'values': {
+                                                           'SMB1': (4, st.pack('<I', 0))}}}}}}}}}}))
+    checks = [P.checks.validate({'id': 'smb1', 'kind': 'registry_value', 'key': r'HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters', 'value': 'SMB1', 'expect': '0'}),
+              P.checks.validate({'id': 'mode', 'kind': 'registry_value', 'key': r'HKLM\SOFTWARE\Policies\Hcm', 'value': 'Mode', 'expect': 'strict'})]
+    inv = P.inventory.collect([{'name': 'w', 'fstype': 'ntfs', 'mountpoint': str(tmp_path)}], str(tmp_path), checks=checks)
+    assert inv['checks']['smb1']['holds'] is True and inv['checks']['mode']['holds'] is True, inv
+
+
+def test_a_registry_number_matches_however_the_admin_writes_it():
+    same = P.checks._same
+    for written in ('4', '04', '0x4', '0X04', ' 4 '):
+        assert same(4, written), written
+    assert not same(4, '5') and not same(4, 'four') and not same(4, '')
+    assert same('Enabled', 'enabled') and same(['a', 'B'], 'a, b') and same(b'\x01\xff', '01 FF')

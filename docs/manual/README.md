@@ -15,6 +15,7 @@ users, backup targets and proxies) are in [administration.md](../administration.
 | [Clusterbalancer](03-clusterbalancer.md) | the migration log, the balancer's settings, the Oracle's forecast log, placement tags |
 | [Foresight](04-foresight.md) | capacity forecasts, right-sizing, exhaustion alerts, reports, what-if |
 | [Backup](05-backup.md) | schedules, verification, test restores, plans, restore points, restoring a VM, recovering files, imports, runs |
+| [Vulnerabilities](05a-vulnerabilities.md) | the agentless scan: what is read and when, findings grouped by what to do, notes, acknowledge and mute, mails, coverage and limits |
 | [Settings](06-settings.md) | clusters (in the tenant tree), tunables, access (users, groups, roles, tenants, guest console, audit), the open console session check and console log, mail, targets and proxies (overview; details in the administration guide) |
 | [Modules and Account](07-modules-and-account.md) | the data-module view and your own account |
 

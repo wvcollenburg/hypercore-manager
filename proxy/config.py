@@ -52,6 +52,9 @@ class Config:
     tls:         str = field(default_factory=lambda: _str('PROXY_TLS', 'auto'))
     tls_cert:    str = field(default_factory=lambda: _str('PROXY_TLS_CERT', ''))
     tls_key:     str = field(default_factory=lambda: _str('PROXY_TLS_KEY', ''))
+    # the write-only key store (keystore.py): on for a proxy VM, off for the proxy in HCM's own stack, which
+    # runs on the machine it would have to protect the keys from
+    keystore:    bool = field(default_factory=lambda: _str('PROXY_KEYSTORE', 'on').lower() in ('on', 'true', '1', 'yes'))
 
 
 def load() -> Config:

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 _BACKUP = os.path.join(os.path.dirname(__file__), '..', 'backup')
-_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'proxy_client', 'manifest_names')
+_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'vulnscan', 'vulnmatch', 'proxy_client', 'manifest_names')
 
 
 def _import():
@@ -188,7 +188,24 @@ class _FakeHC:
 
 
 class _FakePC:
-    def __init__(self): self.jobs = []
+    def __init__(self):
+        self.jobs = []; self.requests = []; self.delete_busy = 0
+        self.mount = {'id': 'm1', 'locked': []}
+        self.inventory = {'systems': [{'kind': 'linux', 'os': {'PRETTY_NAME': 'Ubuntu 24.04 LTS'}, 'package_count': 712}], 'notes': []}
+    def _request(self, method, path, **kw):
+        self.requests.append((method, path, kw.get('json') or kw.get('params')))
+        if method == 'POST' and path == '/mounts':
+            if isinstance(self.mount, Exception): raise self.mount
+            return dict(self.mount)
+        if path.endswith('/inventory'):
+            if isinstance(self.inventory, Exception): raise self.inventory
+            return self.inventory
+        if method == 'DELETE':
+            if self.delete_busy:
+                self.delete_busy -= 1
+                raise inc.ProxyError('proxy returned 409: a download from mount m1 is still running')
+            return {'ok': True}
+        raise AssertionError((method, path))
     def submit(self, kind, body): self.jobs.append((kind, body)); return f'job-{len(self.jobs)}'
     def wait(self, job_id, on_progress=None, timeout=0, poll=0):
         kind, body = self.jobs[int(job_id.split('-')[1]) - 1]
@@ -239,14 +256,39 @@ class _FakeDB:
     def get_points(self, cid, include_pruned=False): return [p for p in self.points if p['chain_id'] == cid and (include_pruned or p['status'] == 'ok')]
     def update_point(self, pid, **f): [p.update(f) for p in self.points if p['id'] == pid]
     def update_proxy(self, pid, **f): pass
-    def get_proxies(self, cid, enabled_only=False): return [{'id': 7, 'vm_uuid': 'proxy-vm', 'last_seen_at': None}]
-    def get_proxy(self, pid, with_secret=False): return {'id': 7, 'name': 'px', 'url': 'http://px:8083', 'token': 't', 'vm_uuid': 'proxy-vm', 'tls_fingerprint': None, 'tls_verify': False}
+    def get_proxies(self, cid, enabled_only=False): return [{'id': 7, 'vm_uuid': 'proxy-vm', 'last_seen_at': None, 'version': self.proxy_version}]
+    def get_proxy(self, pid, with_secret=False): return {'id': 7, 'name': 'px', 'url': 'http://px:8083', 'token': 't', 'vm_uuid': 'proxy-vm', 'tls_fingerprint': None, 'tls_verify': False,
+                                                         'version': self.proxy_version}
+    proxy_version = '0.7.0'
+    # vulnerability scan (vulnscan.py): off unless a test switches it on
+    scan = {'enabled': False, 'time_limit_seconds': 300}
+    def scan_settings_for_cluster(self, cid): return dict(self.scan)
+    def start_scan(self, cid, vm_uuid, vm_name, source, run_id=None, proxy_id=None, tags=None):
+        self.scans = getattr(self, 'scans', [])
+        self.scans.append({'id': len(self.scans) + 1, 'cluster_id': cid, 'vm_uuid': vm_uuid, 'source': source, 'run_id': run_id, 'tags': tags,
+                           'status': 'running', 'leftover_clones': [], 'mount_id': None, 'snapshot_uuid': None, 'proxy_id': proxy_id,
+                           'started_at': datetime.now(timezone.utc), 'finished_at': None}); return len(self.scans)
+    def open_scans(self):
+        return [dict(x) for x in getattr(self, 'scans', []) if x['status'] == 'running' or x['mount_id'] or x['snapshot_uuid'] or x['leftover_clones']]
+    def update_scan(self, sid, **f): self.scans[sid - 1].update(f)
+    def store_inventory(self, cid, vm_uuid, dig, data):
+        self.inventories = getattr(self, 'inventories', {})
+        new = dig not in self.inventories
+        self.inventories.setdefault(dig, (len(self.inventories) + 1, data)); return self.inventories[dig][0], new
+    def last_scans(self, cids): return {}
+    def vm_mitigation_checks(self, cluster_id, vm_uuid): return list(getattr(self, "mitigation_checks", []))
+    def last_scan(self, cid, vm_uuid, read_only=False):
+        rows = [s for s in getattr(self, 'scans', []) if s['vm_uuid'] == vm_uuid and (not read_only or s['status'] in ('ok', 'partial', 'unchanged'))]
+        return rows[-1] if rows else None
 
 
 @pytest.fixture
 def world(monkeypatch):
     fdb, fhc, fpc = _FakeDB(), _FakeHC(), _FakePC()
     monkeypatch.setattr(inc, 'db', fdb)
+    monkeypatch.setattr(inc.vulnscan, 'db', fdb)
+    fdb.kicks = []
+    monkeypatch.setattr(inc.vulnscan.vulnmatch, 'kick', lambda: fdb.kicks.append(1))
     monkeypatch.setattr(inc.jobs, 'client_for', lambda cid: fhc)
     monkeypatch.setattr(inc.jobs, 'location_for_cluster', lambda cid: {'tenant': 'Amsterdam', 'base': 'smb://nas/share/Amsterdam'})
     monkeypatch.setattr(inc, 'proxy_client_for', lambda p: fpc)
@@ -973,3 +1015,258 @@ def test_backup_progress_feeds_the_two_colour_bar():
     assert inc.backup_progress(dict(p, phase='check'))['total'] == 0, 'qemu-img check: no amount, a sliding bar'
     c = inc.backup_progress(dict(p, phase='checksum', checksum_done=5 << 30, checksum_total=27 << 30))
     assert (c['phase'], c['done'], c['total']) == ('checksum', 5120, 27648)
+
+
+# ----------------------------------------------------------------------------- vulnerability scan in a backup run
+def test_scanning_is_off_unless_the_folder_switched_it_on(world):
+    inc.run_incremental(4)
+    assert world.db.runs[1]['status'] == 'COMPLETE' and world.pc.requests == [] and not getattr(world.db, 'scans', [])
+    assert 'inventory' not in world.db.runs[1]['message']
+
+
+def test_a_backup_run_reads_the_inventory_from_its_own_clones(world):
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 120}
+    inc.run_incremental(4)
+    run = world.db.runs[1]
+    assert run['status'] == 'COMPLETE', run
+    kind, body = world.pc.jobs[0]
+    disk_clone = next(d['clone_uuid'] for d in body['devices'] if d['type'] == 'VIRTIO_DISK')
+    assert world.pc.requests == [('POST', '/mounts', {'devices': [disk_clone]}),        # disks only, no NVRAM
+                                 ('GET', '/mounts/m1/inventory', {'seconds': 120}),     # the folder's limit reaches the proxy
+                                 ('DELETE', '/mounts/m1', None)]
+    scan = world.db.scans[0]
+    assert scan['status'] == 'ok' and scan['source'] == 'backup' and scan['run_id'] == 1 and scan['inventory_id'] == 1
+    assert scan['mount_id'] is None, 'unmount confirmed'
+    assert 'inventory read: Ubuntu 24.04 LTS, 712 packages' in run['message']
+    assert not world.hc.devices, 'clones detached after the scan'
+    # the next run with the same inventory stores nothing new
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert world.db.scans[1]['inventory_id'] == 1 and 'unchanged' in world.db.runs[1]['message']
+
+
+def test_clones_stay_while_the_proxy_still_reads_them(world, monkeypatch):
+    """A read must never outlive its disks: no confirmed unmount, no detach. The scan row lists them for the sweep."""
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 60}
+    world.pc.delete_busy = 10 ** 6
+    inc.run_incremental(4)
+    run = world.db.runs[1]
+    assert run['status'] == 'COMPLETE' and 'stay attached' in run['message'], run
+    scan = world.db.scans[0]
+    assert scan['mount_id'] == 'm1' and sorted(scan['leftover_clones']) == sorted(world.hc.devices)
+    assert len(world.hc.devices) == 2 and world.db.chains[1]['active_clones'] == [], 'the scan row owns them, not the chain'
+
+
+def test_a_scan_problem_never_fails_the_backup(world):
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 60}
+    world.pc.inventory = inc.ProxyError('proxy returned 500: boom')
+    inc.run_incremental(4)
+    assert world.db.runs[1]['status'] == 'COMPLETE' and world.db.scans[0]['status'] == 'error'
+    assert ('DELETE', '/mounts/m1', None) in world.pc.requests and not world.hc.devices
+    world.db.runs.clear(); world.db.start_run(4)
+    world.pc.mount = inc.ProxyError('proxy returned 422: locked', payload={'locked': [{'name': 'disk1-p3', 'kind': 'bitlocker'}]})
+    inc.run_incremental(4)
+    assert world.db.runs[1]['status'] == 'COMPLETE'
+    assert world.db.scans[1]['status'] == 'not_scanned' and 'disk1-p3 (bitlocker)' in world.db.scans[1]['detail']
+
+
+def test_an_old_proxy_or_an_unchanged_disk_reads_nothing(world, monkeypatch):
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 60}
+    world.db.proxy_version = '0.6.5'
+    inc.run_incremental(4)
+    assert 'needs 0.7.0' in world.db.runs[1]['message'] and world.pc.requests == []
+    world.db.proxy_version = '0.7.0'
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert world.db.scans[0]['status'] == 'ok'
+    monkeypatch.setattr(world.hc, 'snap_diff', lambda dev, a, b: [] if a else [{'lower': 0, 'upper': 3}])
+    world.pc.requests.clear()
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert 'No blocks changed' in world.db.runs[1]['message'] and world.pc.requests == []
+    assert world.db.scans[1]['status'] == 'unchanged' and world.db.scans[1]['inventory_id'] == world.db.scans[0]['inventory_id']
+
+
+# ----------------------------------------------------------------------------- vulnerability scan: scan snapshots
+VS = inc.vulnscan
+
+
+def _proxy(world):
+    return world.db.get_proxy(7)
+
+
+def test_a_scan_snapshot_reads_the_disks_and_leaves_nothing_behind(world):
+    sid = VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 90, world.hc)
+    scan = world.db.scans[sid - 1]
+    assert scan['status'] == 'ok' and scan['source'] == 'snapshot' and scan['inventory_id'] == 1, scan
+    assert scan['tags'] == sorted({t for t in str(world.hc.vm.get('tags') or '').split(',') if t}), 'its HyperCore tags kept'
+    snap = world.hc.calls[0]
+    assert snap[0] == 'snapshot' and snap[1].startswith('hcm-scan-vm-1-')
+    assert world.hc.snaps == {} and scan['snapshot_uuid'] is None, 'scan snapshot deleted'
+    assert [c for c in world.hc.calls if c[0] == 'clone'] == [('clone', 'disk-1', 'proxy-vm', 'VIRTIO_DISK')], 'disks only'
+    assert world.hc.devices == {} and scan['leftover_clones'] == [] and scan['mount_id'] is None
+    assert ('GET', '/mounts/m1/inventory', {'seconds': 90}) in world.pc.requests
+
+
+def test_a_scan_snapshot_is_crash_consistent_with_a_one_day_deadline(world):
+    seen = {}
+    real = world.hc.create_snapshot
+    def create(vm, label, quiesce=True, retain_days=None):
+        seen.update(quiesce=quiesce, retain_days=retain_days); return real(vm, label, quiesce, retain_days)
+    world.hc.create_snapshot = create
+    VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 90, world.hc)
+    assert seen == {'quiesce': False, 'retain_days': 1}
+
+
+def test_an_unconfirmed_unmount_leaves_clones_and_snapshot_to_the_sweep(world, monkeypatch):
+    world.pc.delete_busy = 10 ** 6
+    sid = VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 60, world.hc)
+    scan = world.db.scans[sid - 1]
+    assert scan['mount_id'] == 'm1' and len(scan['leftover_clones']) == 1 and scan['snapshot_uuid'] in world.hc.snaps
+    assert len(world.hc.devices) == 1, 'still attached: the proxy holds the mount'
+    assert VS.sweep() == 0, 'too soon: the proxy\'s own idle unmount comes first'
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert VS.sweep(later) == 0 and len(world.hc.devices) == 1, 'still held: still attached'
+    world.pc.delete_busy = 0
+    assert VS.sweep(later) == 1
+    scan = world.db.scans[sid - 1]
+    assert world.hc.devices == {} and world.hc.snaps == {}
+    assert scan['mount_id'] is None and scan['leftover_clones'] == [] and scan['snapshot_uuid'] is None
+
+
+def test_a_busy_vm_is_left_for_a_later_tick(world):
+    lock = inc.vm_lock('c1', 'vm-1')
+    with lock:
+        assert VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 60, world.hc) is None
+    assert not getattr(world.db, 'scans', []) and world.hc.calls == []
+
+
+def test_a_scan_cut_off_by_a_restart_is_closed_by_the_sweep(world):
+    sid = world.db.start_scan('c1', 'vm-1', 'exptest', 'snapshot', None, 7)
+    world.db.update_scan(sid, snapshot_uuid='snap-x')
+    world.hc.snaps['snap-x'] = {'uuid': 'snap-x', 'state': 'CREATED'}
+    VS.sweep(datetime.now(timezone.utc) + timedelta(hours=1))
+    scan = world.db.scans[sid - 1]
+    assert scan['status'] == 'error' and 'interrupted' in scan['detail'] and scan['snapshot_uuid'] is None
+    assert 'snap-x' not in world.hc.snaps
+
+
+def test_which_vms_are_due_for_a_scan_snapshot():
+    now = datetime(2026, 12, 16, 2, 0, tzinfo=timezone.utc)
+    vms = [{'uuid': u, 'name': u, 'tags': t} for u, t in
+           (('fresh', ''), ('stale', ''), ('never', ''), ('tried', ''), ('proxy', 'hcm-proxy,x'), ('older', ''))]
+    last = {('c1', 'fresh'): {'read': now - timedelta(days=2), 'tried': now - timedelta(days=2)},
+            ('c1', 'stale'): {'read': now - timedelta(days=9), 'tried': now - timedelta(days=9)},
+            ('c1', 'older'): {'read': now - timedelta(days=30), 'tried': now - timedelta(days=30)},
+            ('c1', 'tried'): {'read': None, 'tried': now - timedelta(hours=3)}}
+    assert [v['uuid'] for v in VS.due_vms(vms, last, 'c1', 7, now)] == ['never', 'older', 'stale']
+
+
+def test_the_tick_keeps_to_the_folder_hours_and_gives_way_to_backups(world, monkeypatch):
+    world.db.scan = {'enabled': True, 'max_age_days': 7, 'hours_from': '01:00', 'hours_until': '06:00', 'time_limit_seconds': 60}
+    world.db.scan_settings = lambda f: dict(world.db.scan)
+    world.db.scan_folders = lambda: [None]
+    clusters = [{'cluster_id': 'c1', 'role': 'production', 'timezone': 'UTC'}, {'cluster_id': 'dr1', 'role': 'dr', 'timezone': 'UTC'}]
+    world.db.folder_clusters = lambda f: clusters
+    world.db.last_scans = lambda cids: {}
+    world.hc.list_vms_full = lambda: [world.hc.vm, {'uuid': 'px', 'name': 'proxy', 'tags': 'hcm-proxy'}]
+    scanned = []
+    fake_scan = lambda cid, vm, proxy, seconds, hc: scanned.append((cid, vm['uuid'], seconds))
+    monkeypatch.setattr(VS.verifier, 'backup_busy', lambda cids, f, now: None)
+    at = lambda h: datetime(2026, 12, 16, h, 0, tzinfo=timezone.utc)
+    assert VS.tick(at(12), fake_scan) == 0, 'outside the hours'
+    monkeypatch.setattr(VS.verifier, 'backup_busy', lambda cids, f, now: 'a backup is running')
+    assert VS.tick(at(2), fake_scan) == 0, 'backups first'
+    monkeypatch.setattr(VS.verifier, 'backup_busy', lambda cids, f, now: None)
+    assert VS.tick(at(2), fake_scan) == 1 and scanned == [('c1', 'vm-1', 60)], 'the DR cluster and the proxy VM are left out'
+    world.db.proxy_version = '0.6.5'
+    scanned.clear()
+    assert VS.tick(at(2), fake_scan) == 0 and scanned == [], 'no proxy that can scan'
+    world.db.proxy_version = '0.7.0'
+    world.db.scan['max_age_days'] = 0
+    assert VS.tick(at(2), fake_scan) == 0, 'max age 0: no scan snapshots, backups only'
+
+
+# ----------------------------------------------------------------------------- stored keys (proxy 0.8.0 key store)
+def test_only_a_proxy_vm_with_a_key_store_is_asked_to_use_stored_keys(world):
+    assert not VS.proxy_has_keys({'version': '0.8.0', 'capabilities': {'keystore': False}}), 'the built-in proxy'
+    assert not VS.proxy_has_keys({'version': '0.7.1', 'capabilities': {'keystore': True}})
+    VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 90, world.hc)
+    assert 'stored_keys_vm' not in world.pc.requests[0][2]
+    world.pc.requests.clear()
+    keyed = dict(_proxy(world), version='0.8.0', capabilities={'keystore': True})
+    VS.scan_with_snapshot('c1', world.hc.vm, keyed, 90, world.hc)
+    assert world.pc.requests[0][:2] == ('POST', '/mounts') and world.pc.requests[0][2]['stored_keys_vm'] == 'vm-1'
+
+
+def test_an_encrypted_vm_is_left_to_a_proxy_with_keys_instead_of_read_locked_by_every_backup(world):
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 120}
+    world.db.last_scans = lambda cids: {('c1', 'vm-1'): {'locked': True}}
+    key_proxy = {'id': 8, 'vm_uuid': 'kp', 'version': '0.8.0', 'capabilities': {'keystore': True}}
+    world.db.get_proxies = lambda cid, enabled_only=False: [{'id': 7, 'vm_uuid': 'proxy-vm', 'version': '0.7.0'}, key_proxy]
+    inc.run_incremental(4)
+    assert world.db.runs[1]['status'] == 'COMPLETE' and world.pc.requests == [], 'no locked read in the backup'
+    world.db.get_proxies = lambda cid, enabled_only=False: [{'id': 7, 'vm_uuid': 'proxy-vm', 'version': '0.7.0'}]
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert world.pc.requests[0][:2] == ('POST', '/mounts'), 'no proxy with keys: the backup still tries (and reports it locked)'
+
+
+def test_the_tick_gives_an_encrypted_vm_to_a_proxy_with_keys(world, monkeypatch):
+    world.db.scan = {'enabled': True, 'max_age_days': 7, 'hours_from': '00:00', 'hours_until': '23:59', 'time_limit_seconds': 60}
+    world.db.scan_settings = lambda f: dict(world.db.scan)
+    world.db.scan_folders = lambda: [None]
+    world.db.folder_clusters = lambda f: [{'cluster_id': 'c1', 'role': 'production', 'timezone': 'UTC'}]
+    plain = {'id': 7, 'vm_uuid': 'proxy-vm', 'version': '0.7.0'}
+    keyed = {'id': 8, 'vm_uuid': 'kp', 'version': '0.8.0', 'capabilities': {'keystore': True}}
+    world.db.get_proxies = lambda cid, enabled_only=False: [plain, keyed]
+    world.db.get_proxy = lambda pid, with_secret=False: plain if pid == 7 else keyed
+    monkeypatch.setattr(VS.incremental, 'ensure_reachable', lambda p: p)
+    monkeypatch.setattr(VS.verifier, 'backup_busy', lambda cids, f, now: None)
+    world.hc.list_vms_full = lambda: [world.hc.vm, {'uuid': 'vm-2', 'name': 'plain'}]
+    world.db.last_scans = lambda cids: {('c1', 'vm-1'): {'locked': True}}
+    used = []
+    at = datetime(2026, 12, 16, 2, 0, tzinfo=timezone.utc)
+    with VS.incremental.proxy_lock(8):                     # the proxy with keys is busy
+        VS.tick(at, lambda cid, vm, proxy, s, hc: used.append((vm['uuid'], proxy['id'])))
+    assert used == [('vm-2', 7)], 'the encrypted VM waits for the proxy with keys; the other VM goes ahead'
+    used.clear()
+    VS.tick(at, lambda cid, vm, proxy, s, hc: used.append((vm['uuid'], proxy['id'])))
+    assert used[0] == ('vm-1', 8), 'proxies with a key store come first'
+
+
+# ----------------------------------------------------------------------------- mitigation checks the proxy answers (0.8.0)
+REG = {'kind': 'registry_value', 'key': r'HKLM\SYSTEM\CurrentControlSet\Services\Spooler', 'value': 'Start', 'op': 'equals', 'expect': '4'}
+CFG_LINE = {'kind': 'config_line', 'path': '/etc/ssh/sshd_config', 'text': 'PermitRootLogin no', 'op': 'present'}
+
+
+def test_registry_and_config_checks_go_to_a_new_proxy_only_and_their_answers_are_kept(world):
+    world.db.mitigation_checks = [REG, CFG_LINE, {'kind': 'absent', 'name': 'telnetd'}, REG]
+    VS.scan_with_snapshot('c1', world.hc.vm, _proxy(world), 90, world.hc)
+    inv = [r for r in world.pc.requests if r[1].endswith('/inventory')][0]
+    assert inv[0] == 'GET' or 'checks' not in (inv[2] or {}), 'a 0.7 proxy is not sent checks it does not know'
+    world.pc.requests.clear()
+    new = dict(_proxy(world), version='0.8.0')
+    k1, k2 = VS.mitigations.check_key(REG), VS.mitigations.check_key(CFG_LINE)
+    world.pc.inventory = dict(world.pc.inventory, checks={k1: {'holds': True, 'detail': 'Start = 4'}, k2: {'holds': None, 'detail': 'no Linux system read'}})
+    sid = VS.scan_with_snapshot('c1', world.hc.vm, new, 90, world.hc)
+    inv = [r for r in world.pc.requests if r[1].endswith('/inventory')][0]
+    assert inv[0] == 'POST' and sorted(c['id'] for c in inv[2]['checks']) == sorted([k1, k2]), 'once each, inventory kinds stay home'
+    scan = world.db.scans[sid - 1]
+    assert scan['check_results'][k1]['holds'] is True and 'checks' not in str(scan.get('inventory_id'))
+    assert 'checks' not in world.db.inventories[list(world.db.inventories)[-1]][1], 'answers are kept apart from the inventory'
+
+
+def test_an_unchanged_disk_reads_again_when_a_check_has_no_answer_yet(world, monkeypatch):
+    world.db.scan = {'enabled': True, 'time_limit_seconds': 60}
+    world.db.proxy_version = '0.8.0'
+    inc.run_incremental(4)
+    assert world.db.scans[0]['status'] == 'ok'
+    monkeypatch.setattr(world.hc, 'snap_diff', lambda dev, a, b: [] if a else [{'lower': 0, 'upper': 3}])
+    world.db.mitigation_checks = [REG]
+    k = VS.mitigations.check_key(REG)
+    world.pc.inventory = dict(world.pc.inventory, checks={k: {'holds': False, 'detail': 'Start = 3'}})
+    world.pc.requests.clear()
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert any(r[1].endswith('/inventory') for r in world.pc.requests), 'a new check: the disks are read although no block changed'
+    assert world.db.scans[1]['check_results'] == {k: {'holds': False, 'detail': 'Start = 3'}}
+    world.pc.requests.clear()
+    world.db.runs.clear(); world.db.start_run(4); inc.run_incremental(4)
+    assert world.pc.requests == [] and world.db.scans[2]['status'] == 'unchanged'
+    assert world.db.scans[2]['check_results'] == world.db.scans[1]['check_results'], 'the answers carried over with the inventory'

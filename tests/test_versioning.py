@@ -83,7 +83,9 @@ def test_updater_recreates_the_application_services_only(repo):
     src = (repo / 'dashboard' / 'app.py').read_text()
     m = re.search(r"_APP_SERVICES = \((.*?)\)", src)
     listed = set(re.findall(r"'([a-z]+)'", m.group(1)))
-    compose = set(re.findall(r'^  ([a-z]+):$', (repo / 'docker-compose.yaml').read_text(), re.M))
+    text = (repo / 'docker-compose.yaml').read_text()
+    services = re.search(r'^services:\n(.*?)(?=^\S)', text, re.M | re.S).group(1)       # not volumes: or networks:
+    compose = set(re.findall(r'^  ([a-z]+):$', services, re.M))
     assert listed == compose - {'influxdb', 'postgres'}, (listed, compose)
     # 1.2.1: the restart container reads the services from the pulled compose file (fixed list = fallback)
     assert "'sh', '-c', restart_command()" in src

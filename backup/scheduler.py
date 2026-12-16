@@ -289,6 +289,30 @@ def test_tick() -> None:
         log.debug('test restore tick failed', exc_info=True)
 
 
+def vuln_tick() -> None:
+    """Every 10 minutes: clean up what scans left, then scan snapshots for VMs whose inventory is too old
+    (vulnscan.py; off unless a folder switched scanning on)."""
+    import vulnscan
+    try:
+        n = vulnscan.tick()
+        if n:
+            log.info('vulnerability scan: %s VM(s) read from a scan snapshot', n)
+    except Exception:                                   # noqa: BLE001 — database not migrated yet, or down
+        log.debug('vulnerability scan tick failed', exc_info=True)
+
+
+def vuln_match() -> None:
+    """Every 5 minutes: match new inventories (and, once a day, all of them against fresh data) in the scanner
+    service, expire mutes (vulnmatch.py). Nothing to do while no VM was ever scanned."""
+    import vulnmatch
+    try:
+        r = vulnmatch.tick()
+        if r.get('matched'):
+            log.info('vulnerability matching: %s VM(s) matched, %s waiting', r['matched'], r.get('waiting', 0))
+    except Exception:                                   # noqa: BLE001 — database not migrated yet, or down
+        log.debug('vulnerability matching tick failed', exc_info=True)
+
+
 def test_sweep() -> None:
     """Test VMs whose test is done (kept failures once their time is up), and leftovers of a restart."""
     import testrestore
@@ -366,6 +390,12 @@ def start(sync_interval_seconds: int = 60) -> None:
                        next_run_time=_dt.now() + _td(seconds=240))
     _scheduler.add_job(test_sweep, trigger='interval', minutes=15, id='test-sweep', replace_existing=True,
                        next_run_time=_dt.now() + _td(seconds=900))
+    # vulnerability scan: snapshots for stale inventories, inside each folder's hours; long-running, so its own executor
+    _scheduler.add_job(vuln_tick, trigger='interval', minutes=10, id='vuln-tick', replace_existing=True, executor='long',
+                       next_run_time=_dt.now() + _td(seconds=300))
+    # matching waits on the scanner service (Grype: seconds to a minute per VM): kept off the backup executor
+    _scheduler.add_job(vuln_match, trigger='interval', minutes=5, id='vuln-match', replace_existing=True,
+                       next_run_time=_dt.now() + _td(seconds=180))
     # first sweep a little after start: the dashboard applies new migrations at the same moment
     from datetime import datetime, timedelta
     _scheduler.add_job(sweep_all, trigger='date', run_date=datetime.now() + timedelta(seconds=120), id='sweep-start', replace_existing=True, executor='long')

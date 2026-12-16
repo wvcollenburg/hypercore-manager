@@ -18,6 +18,7 @@ import config
 import hostcfg
 import images
 import jobs
+import keystore
 import log
 import mounts as mounts_mod
 import targets
@@ -37,7 +38,8 @@ def main() -> None:
     backend = images.make_backend(cfg.backend, cfg.nbd_slots, cfg.dev_dir, lazy_refcounts=cfg.qcow2_lazy_refcounts, cache=cfg.nbd_cache)
     mounter = targets.Mounter(cfg.data_dir)
     engine = jobs.Engine(cfg, backend, mounter)
-    mounts = mounts_mod.MountManager(cfg, backend, mounter)
+    keys = keystore.KeyStore(cfg.data_dir, enabled=cfg.keystore)
+    mounts = mounts_mod.MountManager(cfg, backend, mounter, keystore=keys)
     # A previous container life may have been stopped while images were attached or a point was
     # mounted; the kernel keeps such nbd/dm/loop devices and they refuse I/O until cleared.
     if hasattr(backend, 'reset_all'):
@@ -55,7 +57,7 @@ def main() -> None:
         identity.SELFCHECK.update({'ok': False, 'error': str(e)})
         logger.error('self-check FAILED: %s', e)
     ssl_ctx, fp = tls.context_for(cfg)
-    app = api.create_app(cfg, engine, mounts, tls_fingerprint=fp)
+    app = api.create_app(cfg, engine, mounts, tls_fingerprint=fp, keystore=keys)
 
     def _idle_sweeper():
         while True:

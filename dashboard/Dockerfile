@@ -3,17 +3,40 @@
 FROM python:3.11-slim-trixie
 WORKDIR /app
 
-# install system dependencies (curl for vendor assets, git + docker compose v2 for auto-update)
-# the compose binary is fetched for the image's own CPU architecture so Apply Update works on
-# arm64 hosts (Apple Silicon laptops, Ampere VMs) as well as x86_64
-RUN apt-get update && apt-get install -y curl git docker.io && rm -rf /var/lib/apt/lists/* && \
+# system dependencies: curl for vendor assets, git for the updater; Debian's security fixes on top of the base image
+# (it can lag behind them). For the updater: the docker CLI, buildx and docker compose, from Docker's releases for the
+# image's own CPU architecture (Apply Update works on arm64 hosts too), each checked against the SHA-256 below. Only
+# the CLI: the dashboard drives the host's Docker through its socket, so no daemon, containerd or runc in the image
+# (Debian's docker.io package brought all of them, and their vulnerabilities, along).
+ARG DOCKER_CLI=29.10.2 COMPOSE=5.8.1 BUILDX=0.39.1
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends curl ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* && \
     ARCH="$(uname -m)" && \
-    curl -fsSL "https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-${ARCH}" \
+    case "$ARCH" in \
+      x86_64)  GOARCH=amd64; \
+               SHA_CLI=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9; \
+               SHA_COMPOSE=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359; \
+               SHA_BUILDX=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4 ;; \
+      aarch64) GOARCH=arm64; \
+               SHA_CLI=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f; \
+               SHA_COMPOSE=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce; \
+               SHA_BUILDX=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8 ;; \
+      *) echo "unsupported architecture $ARCH" && exit 1 ;; \
+    esac && \
+    mkdir -p /usr/local/lib/docker/cli-plugins && cd /tmp && \
+    curl -fsSL "https://download.docker.com/linux/static/stable/${ARCH}/docker-${DOCKER_CLI}.tgz" -o docker.tgz && \
+    echo "${SHA_CLI}  docker.tgz" | sha256sum -c - && \
+    tar -xzf docker.tgz docker/docker && mv docker/docker /usr/local/bin/docker && rm -rf docker docker.tgz && \
+    curl -fsSL "https://github.com/docker/compose/releases/download/v${COMPOSE}/docker-compose-linux-${ARCH}" \
       -o /usr/local/bin/docker-compose && \
-    chmod +x /usr/local/bin/docker-compose && \
-    mkdir -p /usr/local/lib/docker/cli-plugins && \
+    echo "${SHA_COMPOSE}  /usr/local/bin/docker-compose" | sha256sum -c - && \
+    curl -fsSL "https://github.com/docker/buildx/releases/download/v${BUILDX}/buildx-v${BUILDX}.linux-${GOARCH}" \
+      -o /usr/local/lib/docker/cli-plugins/docker-buildx && \
+    echo "${SHA_BUILDX}  /usr/local/lib/docker/cli-plugins/docker-buildx" | sha256sum -c - && \
+    chmod +x /usr/local/bin/docker /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-buildx && \
     ln -s /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose && \
-    docker-compose version && \
+    cd / && docker --version && docker-compose version && docker buildx version && \
+    pip install --no-cache-dir setuptools==84.2.1 && \
     git config --global --add safe.directory /repo
 
 # External assets for offline/dark-site support. Before the application files, so the layer is cached
@@ -45,6 +68,7 @@ COPY dashboard/config_db.py .
 COPY dashboard/user_db.py .
 COPY dashboard/versioning.py .
 COPY dashboard/verify_mail.py .
+COPY dashboard/vuln_mail.py .
 COPY dashboard/forwarding.py .
 COPY dashboard/alerts.py .
 COPY dashboard/storage_summary.py .
@@ -58,6 +82,7 @@ COPY dashboard/hcm_crypto.py .
 COPY dashboard/migrations.py .
 COPY dashboard/rbac.py .
 COPY dashboard/backup_scope.py .
+COPY dashboard/vuln_scope.py .
 COPY dashboard/access_db.py .
 COPY dashboard/access_api.py .
 COPY dashboard/guest_api.py .

@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 _BACKUP = os.path.join(os.path.dirname(__file__), '..', 'backup')
-_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'proxy_client', 'manifest_names', 'deploy')
+_CLASH = ('config', 'db', 'log', 'api', 'hypercore', 'jobs', 'scheduler', 'incremental', 'vulnscan', 'vulnmatch', 'proxy_client', 'manifest_names', 'deploy')
 
 
 def _import():
