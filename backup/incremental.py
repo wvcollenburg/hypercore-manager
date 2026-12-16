@@ -38,6 +38,7 @@ import jobs
 import manifest_names
 from hypercore import HyperCoreClient, HyperCoreError
 from proxy_client import ProxyClient, ProxyError, match_vm_by_macs
+import vulnscan                                         # noqa: E402 — imports this module back; used at call time only
 
 log = logging.getLogger('backup.incremental')
 CFG = cfg_module.load()
@@ -633,7 +634,10 @@ def _run(plan: dict, run_id: int, hc: HyperCoreClient | None = None, work_starte
                     # the proxy finished): this chain cannot be continued, the next run starts a new one
                     db.update_schedule(plan['id'], force_full=True)
                     raise ProxyError(f'{e}; the next run starts a new chain with a full') from e
-            leftover = _delete_clones(hc, clones)
+            # the vulnerability scan reads the same clones before they go (off unless the folder switched it on;
+            # never fails the run); clones it could not release yet are its own to clean up
+            scan_text, scan_keeps = vulnscan.scan_in_backup(plan, run_id, vm, proxy, pc, devices, clones, unchanged)
+            leftover = _delete_clones(hc, [c for c in clones if c not in scan_keeps])
             failed = False
         except Exception:
             try:
@@ -652,7 +656,7 @@ def _run(plan: dict, run_id: int, hc: HyperCoreClient | None = None, work_starte
         db.update_chain(chain['id'], active_clones=leftover)
         end = _now()
         db.update_run(run_id, status='COMPLETE', finished_at=end, blocks_changed=0, bytes_written=0,
-                      message='No blocks changed since the previous point; nothing written.',
+                      message='No blocks changed since the previous point; nothing written.' + (f' {scan_text}.' if scan_text else ''),
                       **jobs.run_timing(work_started, lock_wait, 0.0, end))
         log.info('[run %s] no changes, skipped', run_id)
         return
@@ -672,6 +676,8 @@ def _run(plan: dict, run_id: int, hc: HyperCoreClient | None = None, work_starte
         msg = f'{note}. {msg}'
     if leftover:
         msg += f'; {len(leftover)} clone(s) could not be detached yet (the daily sweep retries)'
+    if scan_text:
+        msg += f'; {scan_text}'
     synth_s, notice = 0.0, None
     if full == 'synthetic' and kind == 'delta':
         t_syn = time.monotonic()

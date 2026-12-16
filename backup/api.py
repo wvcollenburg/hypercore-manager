@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
 from flask import Flask, jsonify, request
@@ -26,6 +27,9 @@ import recurrence
 import scheduler
 import verifier
 import vmedit
+import vulnmatch
+import mitigations
+import vulnscan
 from hypercore import HyperCoreError, LengthStream
 from proxy_client import ProxyError, certificate_fingerprint, normalise_fingerprint
 
@@ -158,6 +162,15 @@ def owner_of(kind: str, ident: str) -> dict | None:
     if kind == 'change':
         c = vmedit.get(num)
         return {'cluster_id': str(c['cluster_id']), 'vm_uuid': c.get('vm_uuid') or None, 'kind': c.get('kind')} if c else None
+    if kind == 'vuln_decision':
+        d = db.get_decision(num)
+        return {'cluster_id': d['cluster_id'], 'vm_uuid': d['vm_uuid'] if d['scope'] == 'vm' else None, 'kind': d['kind'],
+                'scope': d['scope'], 'folder_id': d['folder_id'], 'tag': d.get('tag'), 'created_by': d['created_by'],
+                'author_rank': d['author_rank'], 'author_node': str(d['author_node']) if d['author_node'] else None,
+                'active': d['ended_at'] is None} if d else None
+    if kind == 'vuln_note':
+        n = db.get_note(num)
+        return {'cluster_id': n['cluster_id'], 'vm_uuid': n['vm_uuid'], 'author': n['author']} if n else None
     if kind == 'policy':
         p = db.get_policy(num)
         return {'cluster_id': None, 'vm_uuid': None, 'folder_id': p['folder_id']} if p else None
@@ -702,10 +715,12 @@ def vms():
                 churn[u] = {'mib': snap.get('blockCountDiff'), 'at': snap.get('timestamp') or 0, 'label': snap.get('label')}
     except HyperCoreError:
         pass
+    proxies = {p.get('vm_uuid') for p in db.get_proxies(cid) if p.get('vm_uuid')}
     for vm in vm_list:
         vm['schedule'] = scheduled.get(vm['uuid'])
         vm['safe_name'] = jobs.safe_name(vm['name'] or '')
         vm['churn'] = churn.get(vm['uuid'])
+        vm['is_proxy'] = vm['uuid'] in proxies          # never backed up: left out of the pickers
     return jsonify(vm_list)
 
 
@@ -776,6 +791,8 @@ def schedules_add():
         return _err(jobs.smb_only_error('Export mode'))
     if mode == 'incremental' and not any(p.get('vm_uuid') for p in db.get_proxies(cid, enabled_only=True)):
         return _err('incremental plans need a registered backup proxy for this cluster (Settings → Targets → Backup proxies)')
+    if db.is_proxy_vm(cid, vm_uuid):
+        return _err('backup proxies are not backed up: a lost proxy is redeployed, and its stored keys must not live on in a backup')
     vm, err = _vm_of(cid, vm_uuid)
     if err:
         return err
@@ -1110,6 +1127,8 @@ def policies_add_member(pid):
         return _err("no backup target is assigned to this cluster's folder; an admin adds one under Settings → Targets and assigns it with Backup target in the folder's menu in the cluster switcher")
     if pol['kind'] == 'incremental' and not any(p.get('vm_uuid') for p in db.get_proxies(cid, enabled_only=True)):
         return _err('backup schedules need a registered backup proxy on the cluster (Settings → Targets → Backup proxies)')
+    if db.is_proxy_vm(cid, vm_uuid):
+        return _err('backup proxies are not backed up: a lost proxy is redeployed, and its stored keys must not live on in a backup')
     vm, err = _vm_of(cid, vm_uuid)
     if err:
         return err
@@ -1864,6 +1883,451 @@ def verification_put():
         return _err(str(e))
     db.save_verify_settings(folder, (str(b.get('updated_by') or '').strip() or None), **f)
     return verification_get()
+
+
+# ----------------------------------------------------------- vulnerability scan (phase 2: inventories)
+def _scan_fields(b: dict) -> dict:
+    f = {}
+    if 'enabled' in b:
+        f['enabled'] = bool(b['enabled'])
+    for k, lo, hi, what in (('max_age_days', 0, 90, 'the maximum age must be between 0 (no scan snapshots) and 90 days'),
+                            ('time_limit_seconds', 60, 900, 'the time limit must be between 60 and 900 seconds')):
+        if k in b:
+            try:
+                n = int(b[k])
+            except (TypeError, ValueError):
+                raise ValueError(what) from None
+            if not lo <= n <= hi:
+                raise ValueError(what)
+            f[k] = n
+    for k in ('hours_from', 'hours_until'):
+        if k in b:
+            t = recurrence.parse_hhmm(b[k])
+            f[k] = f'{t.hour:02d}:{t.minute:02d}'
+    return f
+
+
+@app.get('/api/v1/vulnscan')
+@_require_token
+def vulnscan_get():
+    """The selected cluster's folder: scan settings (off by default)."""
+    folder, err = _scope()
+    if err:
+        return err
+    return jsonify(_plain(dict(db.scan_settings(folder), folder_id=folder, folder_name=db.folder_name(folder) if folder else None)))
+
+
+@app.put('/api/v1/vulnscan')
+@_require_token
+def vulnscan_put():
+    folder, err = _scope()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+    try:
+        f = _scan_fields(b)
+    except (ValueError, recurrence.RecurrenceError) as e:
+        return _err(str(e))
+    db.save_scan_settings(folder, (str(b.get('updated_by') or '').strip() or None), **f)
+    return vulnscan_get()
+
+
+@app.get('/api/v1/vulnscan/scans')
+@_require_token
+def vulnscan_scans():
+    cid = _cluster_arg()
+    if not cid:
+        return _err('cluster is required')
+    vm = (request.args.get('vm') or '').strip() or None
+    return jsonify([_plain(r) for r in db.scans_for(cid, vm, min(int(request.args.get('limit') or 50), 500))])
+
+
+@app.get('/api/v1/vulnscan/inventories/<int:inv_id>')
+@_require_token
+def vulnscan_inventory(inv_id):
+    inv = db.get_inventory(inv_id)
+    return jsonify(_plain(inv)) if inv else _err('inventory not found', 404)
+
+
+@app.post('/api/v1/vulnscan/scan')
+@_require_token
+def vulnscan_scan_now():
+    """Read one VM's inventory from a scan snapshot now, outside the folder's hours (in the background).
+    body: {cluster_id, vm_uuid}. 409 while the cluster's proxies are all busy."""
+    b = request.get_json(silent=True) or {}
+    cid, vm_uuid = str(b.get('cluster_id') or '').strip(), str(b.get('vm_uuid') or '').strip()
+    if not cluster_registry.is_uuid(cid) or not cluster_registry.get(cid):
+        return _err('unknown cluster')
+    try:
+        hc = jobs.client_for(cid)
+        vm = hc.get_vm(vm_uuid)
+    except HyperCoreError as e:
+        return _err(str(e), 404 if 'not found' in str(e) else 502)
+    if vulnscan.is_proxy_vm(vm):
+        return _err('proxy VMs are not scanned (their image is covered by the release CVE check)')
+    proxies = [p for p in db.get_proxies(cid, enabled_only=True) if p.get('vm_uuid') and vulnscan.proxy_can_scan(p)]
+    if not proxies:
+        return _err('no enabled proxy of version 0.7.0 or later on this cluster', 409)
+    proxies.sort(key=lambda p: not vulnscan.proxy_has_keys(p))       # a proxy with a key store first (encrypted VMs)
+    st = db.scan_settings_for_cluster(cid)
+    for p in proxies:
+        lock = incremental.proxy_lock(p['id'])
+        if lock.acquire(blocking=False):
+            break
+    else:
+        return _err('every proxy of this cluster is busy; try again later', 409)
+
+    def run():
+        try:
+            vulnscan.scan_with_snapshot(cid, vm, incremental.ensure_reachable(db.get_proxy(p['id'], with_secret=True)),
+                                        int(st['time_limit_seconds']), hc)
+        except Exception:                               # noqa: BLE001
+            log.exception('scan of %s failed', vm.get('name'))
+        finally:
+            lock.release()
+    threading.Thread(target=run, name=f'vulnscan-{vm_uuid[:8]}', daemon=True).start()
+    return jsonify({'ok': True, 'proxy': p['name']}), 202
+
+
+# ------------------------------------------------------------------ unlock keys (write-only, on the proxy VMs)
+# Keys for BitLocker / LUKS go to the key store of every proxy VM of the cluster (plans/PLAN-vuln-scan.md, Key
+# store). Relayed, never stored or logged here; no route returns one. The audit names the key ID or VM only.
+def _key_proxies(cid: str) -> tuple[list[dict], list[dict]]:
+    """(proxies with a key store, the others with the reason) of a cluster."""
+    have, other = [], []
+    for p in db.get_proxies(cid, enabled_only=True):
+        if vulnscan.proxy_has_keys(p):
+            have.append(p)
+        elif vulnscan._version(p.get('version')) >= vulnscan.KEYS_PROXY:
+            other.append({'id': p['id'], 'name': p['name'], 'reason': 'builtin'})
+        else:
+            other.append({'id': p['id'], 'name': p['name'], 'reason': 'version', 'version': p.get('version')})
+    return have, other
+
+
+def _keys_call(p: dict, method: str, path: str, **kw):
+    pc = incremental.proxy_client_for(incremental.ensure_reachable(db.get_proxy(p['id'], with_secret=True)))
+    return pc._request(method, path, timeout=kw.pop('timeout', 60), **kw)
+
+
+def _keys_cluster(b: dict | None = None):
+    cid = str((b or {}).get('cluster_id') or _cluster_arg() or '').strip()
+    return cid if cluster_registry.is_uuid(cid) and cluster_registry.get(cid) else None
+
+
+@app.get('/api/v1/vulnscan/keys')
+@_require_token
+def vulnscan_keys():
+    """What the cluster's key stores hold, one row per key (key ID or VM), with the proxies that hold it and those
+    that miss it. Never a key."""
+    cid = _keys_cluster()
+    if not cid:
+        return _err('unknown cluster')
+    have, other = _key_proxies(cid)
+    try:
+        names = {v['uuid']: v.get('name') for v in jobs.client_for(cid).list_vms()}
+    except HyperCoreError:
+        names = {}
+    rows, proxies = {}, []
+    for p in have:
+        entry = {'id': p['id'], 'name': p['name'], 'keystore': True}
+        try:
+            for k in _keys_call(p, 'GET', '/keys') or []:
+                ref = (k['kind'], k.get('key_id') or k.get('vm'), '' if k['kind'] == 'bitlocker' else k.get('hint'))
+                row = rows.setdefault(ref, {'kind': k['kind'], 'key_id': k.get('key_id'), 'vm': k.get('vm'),
+                                            'vm_name': names.get(k.get('vm')), 'hint': k.get('hint'),
+                                            'comment': k.get('comment'), 'added': k.get('added'),
+                                            'last_used': k.get('last_used'), 'held_by': []})
+                row['held_by'].append({'proxy_id': p['id'], 'id': k['id']})
+                row['last_used'] = max(filter(None, [row['last_used'], k.get('last_used')]), default=None)
+        except ProxyError as e:
+            entry['error'] = str(e)
+        proxies.append(entry)
+    reachable = {p['id'] for p in proxies if not p.get('error')}
+    for row in rows.values():
+        row['missing_on'] = sorted(p['name'] for p in have if p['id'] in reachable
+                                   and p['id'] not in {h['proxy_id'] for h in row['held_by']})
+    keys = sorted(rows.values(), key=lambda r: (r['kind'], (r.get('vm_name') or r.get('key_id') or '').lower()))
+    return jsonify({'proxies': proxies + [dict(o, keystore=False) for o in other], 'keys': keys})
+
+
+@app.post('/api/v1/vulnscan/keys')
+@_require_token
+def vulnscan_keys_add():
+    """body: {cluster_id, kind: bitlocker|luks, key_id (BitLocker) | vm_uuid (LUKS), secret, comment}. Sent to every
+    proxy with a key store of the cluster; the answer says per proxy what happened."""
+    b = request.get_json(silent=True) or {}
+    cid = _keys_cluster(b)
+    if not cid:
+        return _err('unknown cluster')
+    have, _ = _key_proxies(cid)
+    if not have:
+        return _err('this cluster has no proxy VM with a key store (proxy 0.8.0 or later, not the built-in proxy)', 409)
+    item = {'kind': b.get('kind'), 'key_id': b.get('key_id'), 'vm': b.get('vm_uuid'), 'secret': b.get('secret'),
+            'comment': b.get('comment')}
+    results, ok = [], 0
+    for p in have:
+        try:
+            r = _keys_call(p, 'POST', '/keys', json=item) or {}
+            results.append({'proxy': p['name'], 'result': r.get('result')})
+            ok += 1
+        except ProxyError as e:
+            if e.payload and e.payload.get('error') and str(e).startswith('proxy returned 400'):
+                return _err(e.payload['error'])                # invalid key: the same on every proxy
+            results.append({'proxy': p['name'], 'error': str(e)})
+    item.pop('secret', None)
+    db.audit('vuln.key.add', b.get('updated_by') or 'unknown',
+             {'kind': item['kind'], 'key_id': item['key_id'], 'vm': item['vm'], 'proxies': results}, cid,
+             target=f"vuln-key:{item['key_id'] or item['vm']}")
+    return jsonify({'ok': ok == len(have), 'results': results}), 200 if ok else 502
+
+
+@app.post('/api/v1/vulnscan/keys/delete')
+@_require_token
+def vulnscan_keys_delete():
+    """body: {cluster_id, entries: [{proxy_id, id}], key_id | vm (for the audit)}."""
+    b = request.get_json(silent=True) or {}
+    cid = _keys_cluster(b)
+    if not cid:
+        return _err('unknown cluster')
+    have = {p['id']: p for p in _key_proxies(cid)[0]}
+    entries = b.get('entries')
+    if not isinstance(entries, list) or not entries:
+        return _err('entries is required')
+    results = []
+    for e in entries:
+        p = have.get(e.get('proxy_id') if isinstance(e, dict) else None)
+        if p is None or not re.fullmatch(r'[0-9a-f]{32}', str(e.get('id') or '')):
+            return _err('an entry names a proxy of another cluster or no key')
+        try:
+            _keys_call(p, 'DELETE', f"/keys/{e['id']}")
+            results.append({'proxy': p['name'], 'result': 'deleted'})
+        except ProxyError as x:
+            results.append({'proxy': p['name'], 'error': str(x)})
+    db.audit('vuln.key.delete', b.get('updated_by') or 'unknown',
+             {'key_id': b.get('key_id'), 'vm': b.get('vm'), 'proxies': results}, cid,
+             target=f"vuln-key:{b.get('key_id') or b.get('vm') or '?'}")
+    return jsonify({'ok': all('error' not in r for r in results), 'results': results})
+
+
+@app.post('/api/v1/vulnscan/keys/import')
+@_require_token
+def vulnscan_keys_import():
+    """body: {cluster_id, csv, dry_run}. The CSV goes to every proxy with a key store; LUKS lines may name the VM
+    (unique names of the cluster are sent along). Answer: the first proxy's per-line report plus counts per proxy."""
+    b = request.get_json(silent=True) or {}
+    cid = _keys_cluster(b)
+    if not cid:
+        return _err('unknown cluster')
+    if not isinstance(b.get('csv'), str) or not b['csv'].strip():
+        return _err('csv is required')
+    have, _ = _key_proxies(cid)
+    if not have:
+        return _err('this cluster has no proxy VM with a key store (proxy 0.8.0 or later, not the built-in proxy)', 409)
+    try:
+        vms = jobs.client_for(cid).list_vms()
+    except HyperCoreError as e:
+        return _err(str(e), 502)
+    count = {}
+    for v in vms:
+        count[(v.get('name') or '').lower()] = count.get((v.get('name') or '').lower(), 0) + 1
+    names = {v['name']: v['uuid'] for v in vms if v.get('name') and count[v['name'].lower()] == 1}
+    dry = b.get('dry_run', True) is not False
+    report, per_proxy = None, []
+    for p in have:
+        try:
+            r = _keys_call(p, 'POST', '/keys/import', json={'csv': b['csv'], 'dry_run': dry, 'vm_names': names}, timeout=120)
+            report = report or r
+            per_proxy.append({'proxy': p['name'], 'counts': r.get('counts')})
+        except ProxyError as e:
+            if e.payload and str(e).startswith('proxy returned 400'):
+                return _err(e.payload.get('error') or str(e))
+            per_proxy.append({'proxy': p['name'], 'error': str(e)})
+        if dry:
+            break                                            # a dry run's report is the same on every proxy
+    if not dry:
+        db.audit('vuln.key.import', b.get('updated_by') or 'unknown', {'proxies': per_proxy}, cid, target='vuln-keys:csv')
+    return jsonify({'dry_run': dry, 'report': report, 'proxies': per_proxy}), 200 if report else 502
+
+
+VULN_REASONS = ('vendor', 'mitigated', 'accepted', 'false_positive')
+MUTE_DAYS_DEFAULT, MUTE_DAYS_MAX = 90, 365
+_CVE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9.:_-]{2,63}$')
+
+
+@app.get('/api/v1/vulnscan/overview')
+@_require_token
+def vulnscan_overview():
+    """Per VM of the clusters asked for: open findings by severity (muted apart), end of life, apps; plus every
+    VM's newest scan (for 'not scanned, with the reason') and whether the scanner runs."""
+    cids = _clusters_arg()
+    if not cids:
+        return _err('cluster is required')
+    cids = cids if isinstance(cids, list) else [cids]
+    st = vulnmatch.status()
+    unchecked = vulnmatch.unchecked_recent() if st is not None else None
+    return jsonify(_plain({'vms': db.vm_counts(cids), 'scans': db.scan_health(cids), 'unchecked': unchecked,
+                           'scanner': {'running': st is not None, 'missing': (st or {}).get('missing'),
+                                       'refreshing': (st or {}).get('refreshing')}}))
+
+
+@app.get('/api/v1/vulnscan/vm')
+@_require_token
+def vulnscan_vm():
+    cid, vm = _cluster_arg(), (request.args.get('vm') or '').strip()
+    if not cid or not vm:
+        return _err('cluster and vm are required')
+    out = db.vm_findings(cid, vm, include_fixed=request.args.get('fixed') in ('1', 'true'))
+    out['notes'] = db.notes_for(cid, vm)
+    out['scans'] = db.scans_for(cid, vm, 10)
+    return jsonify(_plain(out))
+
+
+@app.get('/api/v1/vulnscan/sources')
+@_require_token
+def vulnscan_sources():
+    st = vulnmatch.status()
+    return jsonify(_plain(st)) if st is not None else jsonify({'running': False})
+
+
+@app.post('/api/v1/vulnscan/sources/refresh')
+@_require_token
+def vulnscan_sources_refresh():
+    try:
+        return jsonify(vulnmatch.refresh()), 202
+    except vulnmatch.ScannerError as e:
+        return _err(str(e), 409 if 'answered 409' in str(e) else 503)
+
+
+@app.post('/api/v1/vulnscan/match')
+@_require_token
+def vulnscan_match_now():
+    vulnmatch.kick()
+    return jsonify({'ok': True}), 202
+
+
+def _author(b: dict) -> tuple[str, str, str | None]:
+    who = str(b.get('author') or b.get('created_by') or '').strip()
+    rank = str(b.get('author_rank') or '').strip()
+    node = str(b.get('author_node') or '').strip() or None
+    if not who or rank not in ('root', 'node', 'cluster', 'vm') or (rank == 'node') != bool(node):
+        raise ValueError('author, author_rank and author_node are set by the dashboard')
+    if node and not cluster_registry.is_uuid(node):
+        raise ValueError('author_node must be a node id')
+    return who, rank, node
+
+
+@app.post('/api/v1/vulnscan/decisions')
+@_require_token
+def vulnscan_decide():
+    """Acknowledge or mute a finding. body: {kind: ack|mute, cluster_id, vm_uuid (the VM it was decided from),
+    cve, product, scope: vm|tag|cluster|folder, tag (scope tag: one of the VM's tags), reason (mute),
+    expires_days (mute, 1..365, default 90), checks (mute, reason mitigated, scope vm: mitigations.normalize),
+    due_date (ack), created_by / author_rank / author_node (the dashboard's)}."""
+    b = request.get_json(silent=True) or {}
+    kind, scope = b.get('kind'), b.get('scope') or 'vm'
+    cid, vm = str(b.get('cluster_id') or '').strip(), str(b.get('vm_uuid') or '').strip()
+    cve, product = str(b.get('cve') or '').strip(), str(b.get('product') or '').strip()
+    if kind not in ('ack', 'mute') or scope not in ('vm', 'tag', 'cluster', 'folder'):
+        return _err('kind must be ack or mute, scope vm, tag, cluster or folder')
+    if kind == 'ack' and scope != 'vm':
+        return _err('an acknowledgement is for one VM')
+    if not cluster_registry.is_uuid(cid) or not vm or not _CVE_RE.match(cve) or not product or len(product) > 200:
+        return _err('cluster_id, vm_uuid, cve and product are required')
+    try:
+        who, rank, node = _author(b)
+    except ValueError as e:
+        return _err(str(e))
+    f = db.finding_exists(cid, vm, cve, product)
+    if not f:
+        return _err('no such finding on this VM', 404)
+    d = {'kind': kind, 'cluster_id': cid, 'scope': scope, 'cve': cve, 'product': product, 'created_by': who,
+         'author_rank': rank, 'author_node': node, 'severity_at': f['severity'], 'kev_at': bool(f['kev'] or f['exploited'])}
+    if scope == 'vm':
+        d['vm_uuid'] = vm
+    if scope == 'tag':
+        tag = str(b.get('tag') or '').strip()
+        if not tag or tag not in db.vm_status_tags(cid, vm):
+            return _err("tag: one of this VM's HyperCore tags (as read at its last scan)")
+        d['tag'] = tag
+    if scope == 'folder':
+        known, folder = db.folder_of_cluster(cid)
+        if not folder:
+            return _err('this cluster is in no folder')
+        d['folder_id'] = folder
+    if kind == 'mute':
+        if b.get('reason') not in VULN_REASONS:
+            return _err('reason: one of ' + ', '.join(VULN_REASONS))
+        try:
+            days = int(MUTE_DAYS_DEFAULT if b.get('expires_days') in (None, '') else b['expires_days'])
+        except (TypeError, ValueError):
+            return _err('expires_days must be a number')
+        if not 1 <= days <= MUTE_DAYS_MAX:
+            return _err(f'a mute ends after 1 to {MUTE_DAYS_MAX} days')
+        d['reason'] = b['reason']
+        d['expires_at'] = datetime.now(timezone.utc) + timedelta(days=days)
+        if b.get('checks'):
+            if b['reason'] != 'mitigated' or scope != 'vm':
+                return _err('mitigation checks go with reason "mitigated", on one VM')
+            try:
+                d['checks'] = mitigations.normalize(b['checks'])
+            except ValueError as e:
+                return _err(str(e))
+    elif b.get('due_date'):
+        try:
+            d['due_date'] = date.fromisoformat(str(b['due_date']))
+        except ValueError:
+            return _err('due_date: YYYY-MM-DD')
+    return jsonify(_plain(db.add_decision(d))), 201
+
+
+@app.post('/api/v1/vulnscan/decisions/<int:decision_id>/end')
+@_require_token
+def vulnscan_end_decision(decision_id):
+    b = request.get_json(silent=True) or {}
+    who = str(b.get('by') or '').strip()
+    if not who:
+        return _err('by is required')
+    return jsonify({'ok': True}) if db.end_decision(decision_id, who) else _err('not found or already ended', 404)
+
+
+@app.post('/api/v1/vulnscan/notes')
+@_require_token
+def vulnscan_add_note():
+    b = request.get_json(silent=True) or {}
+    cid, vm = str(b.get('cluster_id') or '').strip(), str(b.get('vm_uuid') or '').strip()
+    cve, product, text = str(b.get('cve') or '').strip(), str(b.get('product') or '').strip(), str(b.get('text') or '').strip()
+    if not cluster_registry.is_uuid(cid) or not vm or not _CVE_RE.match(cve) or not product:
+        return _err('cluster_id, vm_uuid, cve and product are required')
+    if not 1 <= len(text) <= 4000:
+        return _err('a note is 1 to 4000 characters')
+    try:
+        who, rank, node = _author(b)
+    except ValueError as e:
+        return _err(str(e))
+    if not db.finding_exists(cid, vm, cve, product):
+        return _err('no such finding on this VM', 404)
+    return jsonify(_plain(db.add_note({'cluster_id': cid, 'vm_uuid': vm, 'cve': cve, 'product': product, 'text': text,
+                                       'author': who, 'author_rank': rank, 'author_node': node}))), 201
+
+
+@app.put('/api/v1/vulnscan/notes/<int:note_id>')
+@_require_token
+def vulnscan_edit_note(note_id):
+    b = request.get_json(silent=True) or {}
+    text, who = str(b.get('text') or '').strip(), str(b.get('author') or '').strip()
+    if not who or not 1 <= len(text) <= 4000:
+        return _err('author and a text of 1 to 4000 characters are required')
+    return jsonify({'ok': True}) if db.update_note(note_id, who, text) else _err('not found, or not yours', 404)
+
+
+@app.delete('/api/v1/vulnscan/notes/<int:note_id>')
+@_require_token
+def vulnscan_delete_note(note_id):
+    who = (request.args.get('author') or '').strip()
+    if not who:
+        return _err('author is required')
+    return jsonify({'ok': True}) if db.update_note(note_id, who, None) else _err('not found, or not yours', 404)
 
 
 @app.get('/api/v1/chains/<int:chain_id>/points')

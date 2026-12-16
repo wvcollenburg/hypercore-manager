@@ -4,6 +4,85 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.0]
+
+### Added
+- **Vulnerabilities tab.** VMs are scanned for known vulnerabilities (CVEs) and outstanding updates without an agent:
+  the backup proxy reads the installed software from the VM's disk during a backup and HCM matches it against
+  Grype, Microsoft's update guide (MSRC), CISA KEV, EPSS, endoflife.date and winget. Findings are grouped by what fixes
+  them ("install this update"), with notes, acknowledge and mute following the user hierarchy, and mails for new,
+  unmuted and expiring findings (counts and a link only). See manual chapter 05a.
+- **.NET Framework checked.** The proxy (0.7.1) reads the .NET runtime file versions; missing .NET updates show as
+  one card per VM, and .NET 4.6.1 and older as out of support.
+- **Check by hand.** Actively exploited vulnerabilities (KEV) that no source can check but that match installed
+  software are listed per VM, so they are not silently missed.
+- **Known names.** Well-known vulnerabilities show their name (for example NemesIIS) next to the CVE, and the filter
+  finds them by name.
+- **Verified mitigations.** A "mitigated" mute on one VM can carry checks (service disabled, firewall rule enabled,
+  program absent, registry value, line in a configuration file). Each scan verifies them; when one no longer holds
+  the mute is lifted and a mail goes out. Registry values and configuration lines are checked by the proxy while it
+  reads the disks (proxy 0.8.0): it answers only whether the check holds, never the value, and refuses password
+  files, keys and values that may hold a secret.
+- **Mute per tag.** A finding can be muted for all VMs with a tag.
+- **Encrypted VMs are scanned with stored keys.** BitLocker recovery passwords and LUKS passphrases can be
+  stored for the scan (Vulnerabilities → Unlock keys, one by one or as a CSV import with a dry run). They are
+  kept write-only on the cluster's proxy VMs (proxy 0.8.0), never in HyperCore Manager and never readable
+  again; a disk opened with a stored key yields the software list only, never files. The proxy inside
+  HyperCore Manager's own stack never stores keys. New permission *Manage unlock keys* (Admin by default).
+
+### Security
+- **Python, JavaScript and Go dependencies checked** against OSV: no pinned package has a known vulnerability. The
+  one advisory on the docker-compose binary (CVE-2025-15558) is Windows-only.
+- **The dashboard image no longer contains a Docker daemon.** It installed Debian's `docker.io` package, which brings
+  dockerd, containerd and runc along; the dashboard only needs the `docker` command, which drives the host's Docker
+  through its socket. It now gets the Docker CLI 29.10.2, docker compose 5.8.1 (was 2.40.3) and buildx 0.39.1 from
+  Docker's releases, each checked against a pinned SHA-256. This removes 25 critical and over 300 high findings from
+  the image (mostly in daemon code that never ran). Checked against Docker Engine 24, the oldest the host may run.
+- **Debian security fixes in every image.** The base images (Python, PostgreSQL, InfluxDB) can lag behind Debian's
+  own fixes (glibc, OpenSSL, PAM, zlib, shadow); every image now installs them when it is built. The Python 3.11
+  images also get setuptools 84.2.1 (the base image's copy vendors vulnerable jaraco.context and wheel releases).
+- **Not fixed in this release:** docker compose 5.8.1, buildx 0.39.1 and the Grype binary in the scanner (0.122.1) are
+  the newest releases but are built with Go 1.27.3/1.27.4, which has four high advisories in HTTP and hostname
+  handling (fixed in Go 1.27.5, released days ago). compose and buildx only talk to the local Docker and to the
+  registries HyperCore Manager builds from; Grype only to its own database host. They move with the next releases.
+- **InfluxDB stays on 2.7.12** in this release: its OS packages are now up to date, but the InfluxDB 2.7 programs
+  themselves carry known vulnerabilities fixed only in later InfluxDB releases (2.10). InfluxDB listens on the host's
+  loopback address only (`HCM_INTERNAL_BIND`, 127.0.0.1 by default).
+
+### Fixed
+- **The in-app update works again.** 1.9.4's update could not build images (docker compose 2.40.3 with Debian's
+  buildx 0.13.1, see the upgrade notes); the dashboard now ships compose 5.8.1 and buildx 0.39.1, checked end to end
+  (build, migrations, restart) and against Docker Engine 24.
+
+### Changed
+- **Backup proxy VMs are no longer backed up.** The proxy holds no data worth restoring and is rebuilt by HCM. Backup
+  plans for a proxy VM are paused once by the update (a skipped run says why); new plans and policy members for a
+  proxy are refused. Existing restore points of a proxy stay until deleted by hand.
+
+### Upgrade notes
+- **Updating from 1.9.4: do it once from a shell on the host.** The update built into 1.9.4 cannot build images: its
+  docker compose (2.40.3) refuses the older buildx it shipped with, so **Apply** stops at "Building new images" with
+  "compose build requires buildx 0.17 or later". Nothing goes down and the running version stays. In the HyperCore
+  Manager folder on the host:
+
+  ```
+  git fetch --tags
+  git merge --ff-only v1.10.0
+  docker compose up --build -d
+  ```
+
+  From 1.10.0 on, **Apply** works again (compose 5.8.1 with buildx 0.39.1). Installations on 1.9.3 and older are not
+  affected: their own update builds 1.10.0 as usual.
+- **New service `scanner`**, started by the update. It needs outbound HTTPS to grype.anchore.io,
+  api.msrc.microsoft.com, www.cisa.gov, epss.empiricalsecurity.com, endoflife.date and cdn.winget.microsoft.com; it
+  sends nothing about your VMs, it only downloads. On first start it downloads its databases and reads Microsoft's
+  monthly update documents (about 2.5 minutes, roughly 1.5 GB of downloads).
+- **Scanning is off until you switch it on** per folder (Vulnerabilities → Scan settings). Admin and Engineer see the
+  tab by default; other roles get it through Settings → Roles.
+- **Backup proxies are updated to 0.8.0** a few minutes after the update, as with every release. A proxy that is
+  busy with a backup at that moment is skipped: use its **Update** button in Settings → Targets → Backup proxies once
+  it is idle. Stored unlock keys and registry / configuration checks need 0.8.0.
+
 ## [1.9.4]
 
 ### Security

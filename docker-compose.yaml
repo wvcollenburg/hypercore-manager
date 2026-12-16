@@ -20,6 +20,7 @@
 #     sentinel:  0.50 CPU   512MB
 #     backup:    0.25 CPU   256MB  <- VM backup/import scheduler
 #     console:   1.00 CPU   256MB  <- VM console relay + open-session check (OCR bursts, idle otherwise)
+#     scanner:   1.00 CPU  2048MB  <- vulnerability data + matching (Grype bursts per VM, idle otherwise)
 #     proxy:     2.00 CPU  1024MB  <- backup proxy (privileged, reads snapshot clones)
 #
 # total limits intentionally exceed physical cores because the Oracle (balancer
@@ -313,6 +314,8 @@ services:
       - DASHBOARD_URL=http://dashboard:5000
       # test restores ask the console service whether a restored VM booted (its token is derived from HCM_SECRET_KEY)
       - CONSOLE_API_URL=http://console:8084
+      # vulnerability scanning: matches VM inventories against the scanner's data (network 'scanner' below)
+      - SCANNER_URL=http://scanner:8085
       # self-proxy inside this stack (optional; remote proxies are registered in the dashboard)
       - PROXY_API_TOKEN=${PROXY_API_TOKEN:-}
       # BACKUP_* is the current name; EXPORTS_* from the first release is still honoured
@@ -341,6 +344,38 @@ services:
         limits:
           cpus: "0.25"
           memory: 256M
+    networks:
+      - default
+      - scanner
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Vulnerability scanner: downloads public vulnerability data (Grype's database of the Linux distro
+  # trackers, Microsoft's monthly updates, CISA KEV, EPSS, end-of-life dates, the winget index) and
+  # matches the VM inventories the backup service sends it. It holds no credentials and is on a network
+  # of its own with the backup service only: it cannot reach the database or the other services.
+  scanner:
+    build: ./scanner
+    container_name: sc_scanner
+    environment:
+      - TZ=${TZ:-UTC}
+      - SCANNER_PORT=8085
+      - SCANNER_DATA=/data
+    volumes:
+      - scanner-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8085/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - scanner
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 2G        # Grype keeps its database (~4 GB on disk) mapped; one match at a time
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
@@ -398,6 +433,7 @@ services:
       - PROXY_NBD_CACHE=${PROXY_NBD_CACHE:-unsafe}
       - PROXY_HOST_NET=/host/sys/class/net
       - PROXY_TLS=off          # inside the compose network; a remote proxy VM uses PROXY_TLS=auto (self-signed, pinned)
+      - PROXY_KEYSTORE=off     # stored unlock keys only on a separate proxy VM, never on the machine that runs HCM
     volumes:
       - /dev:/dev
       - /sys:/host/sys:ro     # host interfaces (MAC addresses) for proxy identity; sysfs symlinks need the whole tree
@@ -419,3 +455,8 @@ volumes:
   influxdb-data:
   postgres-data:
   proxy-data:
+  scanner-data:
+
+networks:
+  default:
+  scanner:

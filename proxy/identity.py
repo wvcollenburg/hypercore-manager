@@ -9,7 +9,7 @@ import shutil
 import socket
 import subprocess
 
-VERSION = '0.6.5'
+VERSION = '0.8.0'
 _SKIP_PREFIXES = ('lo', 'docker', 'veth', 'br-', 'virbr', 'cni', 'flannel', 'tun', 'tap', 'wg')
 
 
@@ -62,6 +62,8 @@ def identity(cfg, backend_name: str, nbd_free: int | None) -> dict:
         'options': {'lazy_refcounts': cfg.qcow2_lazy_refcounts, 'nbd_cache': cfg.nbd_cache, 'writers': cfg.writers},
         'capabilities': {
             'nbd_slots_free': nbd_free,
+            # the write-only key store (stored BitLocker / LUKS keys for the scan); off on the stack's own proxy
+            'keystore': bool(getattr(cfg, 'keystore', False)),
             'qemu_img': _tool_version(['qemu-img', '--version']),
             'mount_cifs': shutil.which('mount.cifs') is not None,
             'mount_nfs': shutil.which('mount.nfs') is not None or shutil.which('mount.nfs4') is not None,

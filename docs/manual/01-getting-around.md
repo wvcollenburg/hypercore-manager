@@ -34,8 +34,8 @@ lists past conditions with their start, end and duration, filtered by severity a
 The badges are an overview, up to five minutes behind the cluster, not an alarm: HyperCore's
 own e-mail and syslog alerts stay the place for that.
 
-**The tabs.** In the top bar: Infraviewer, Clusterbalancer, Foresight, Backup and Settings (Settings
-for whoever holds a permission behind one of its panels), each with its own sub-tabs below the
+**The tabs.** In the top bar: Infraviewer, Clusterbalancer, Foresight, Backup, Vulnerabilities and Settings
+(Vulnerabilities for whoever may see findings, Settings for whoever holds a permission behind one of its panels), each with its own sub-tabs below the
 breadcrumb. The user menu (your initials, far right) holds Modules for administrators of the whole
 installation, Account, the Manual and Sign out. The language selector offers English, Dutch, French
 and German.

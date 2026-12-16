@@ -161,7 +161,7 @@ Do the same on the cluster **Acme-Prod** with the role **Engineer**. Jane now ha
 |---|---|---|
 | Acme | Viewer | Sees everything of Acme, changes nothing |
 | Production | Backup Manager | Runs backups, restores and file recovery for every cluster in Production |
-| Acme-Prod | Engineer | Full VM control on that cluster: console, power, edit, snapshot, clone, create, delete; uploading ISOs and disk images |
+| Acme-Prod | Engineer | Full VM control on that cluster: console, power, edit, snapshot, clone, create, delete; uploading ISOs and disk images; seeing and handling vulnerability findings |
 
 ![What the cluster's pane shows](img/gs-07c-cluster-pane.png)
 
@@ -183,8 +183,8 @@ access.
 ![Jane's first login](img/gs-08-jane-view.png)
 
 When Jane logs in, she sees only Acme's cluster, with the tabs her roles allow: Infraviewer,
-Clusterbalancer, Foresight and Backup, and Settings for the panels she may see there. As Engineer she also gets **+ New VM** and the **Edit** and
-**Console** buttons. **Access…** on Jane in the Users tab lists all her access in one place.
+Clusterbalancer, Foresight and Backup, and Settings for the panels she may see there. As Engineer she also gets **+ New VM**, the **Edit** and
+**Console** buttons, and the Vulnerabilities tab for Acme-Prod. **Access…** on Jane in the Users tab lists all her access in one place.
 
 ## Next steps
 

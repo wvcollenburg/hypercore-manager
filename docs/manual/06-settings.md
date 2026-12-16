@@ -53,7 +53,9 @@ Who may do what, and where. The tabs:
 - **Roles**: the five built-in roles (Admin, Engineer, App Manager, Backup Manager, Viewer) are
   templates; **Copy** one to make your own with exactly the permissions you want. *Manage ISOs and disk
   images* (upload, give and delete media, see Infraviewer → Media) is in Admin and Engineer; a custom role
-  copied before 1.9.0 does not have it until you add it.
+  copied before 1.9.0 does not have it until you add it. The *Vulnerabilities* permissions (see
+  [Vulnerabilities](05a-vulnerabilities.md)) are in Admin and Engineer only; App Manager, Backup Manager and
+  Viewer do not see findings unless a custom role adds them.
 - **Tenants**: MSPs, customers, folders and clusters in columns, like a file browser. Click
   through them; the pane on the right shows who is assigned on what you selected, and what it
   inherits from above. Assign or remove people there.
