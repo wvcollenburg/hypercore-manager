@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.0]
+
+### Security
+- **InfluxDB 2.7.12 → 2.10.3.** The InfluxDB 2.7 programs carried known vulnerabilities (Go runtime, x/crypto,
+  x/net, gRPC) that are fixed only in later InfluxDB releases. In the InfluxDB image, fixable critical findings go
+  from 28 to 1 and fixable high from 157 to 17. The rest are in InfluxDB's own programs, which 2.10.3 (the newest)
+  has not rebuilt yet. The image is now pinned to the exact version instead of following `2.7`. InfluxDB keeps
+  listening on the host's loopback address only (`HCM_INTERNAL_BIND`).
+- **InfluxDB stores its API tokens hashed.** InfluxDB 2.9 and later do this by default. The token HyperCore Manager
+  uses (`INFLUX_TOKEN` in `.env`) keeps working unchanged.
+- **Whole stack checked again.**
+  - OSV, 79 pinned packages: no known vulnerability.
+  - Grype on every image, freshly built with Debian's fixes: the backup, balancer, collector, console, PostgreSQL,
+    proxy and Foresight images have no fixable critical or high findings.
+  - The dashboard (docker compose 5.8.1, buildx 0.39.1) and the scanner (Grype 0.122.1) still carry the Go 1.27.4
+    advisories listed under 1.10.0. These are still the newest releases of those tools.
+
+### Upgrade notes
+- **The first start of InfluxDB 2.10 converts its metadata once** (a schema step, and the tokens are hashed). It
+  takes a second; no measurements are touched. Before converting, InfluxDB saves the old metadata as
+  `influxd.bolt.pre-v2.10.3-upgrade.backup` next to the database.
+- **A token you created yourself in InfluxDB** (for example for your own Grafana) keeps working, but InfluxDB's UI and
+  `influx auth list` can no longer show it after the update. Copy it before updating if you do not have it written
+  down.
+- **Going back to an older HyperCore Manager:** InfluxDB 2.7 refuses to start on the converted metadata (nothing is
+  lost). Stop InfluxDB, copy `influxd.bolt.pre-v2.10.3-upgrade.backup` over `influxd.bolt` in the `influxdb-data`
+  volume and start the older version; measurements written since the update are kept.
+
 ## [1.10.2]
 
 ### Added
