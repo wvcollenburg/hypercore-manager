@@ -548,7 +548,7 @@ def register(app, sock, requires, public, h):
         return _harden(resp)
 
     def _harden(resp):
-        resp.headers['Referrer-Policy'] = 'no-referrer'          # the token is in the URL
+        resp.headers['Referrer-Policy'] = 'same-origin'  # the token is in the URL; never leaves the site (stricter made POSTs send Origin: null)
         resp.headers['X-Frame-Options'] = 'DENY'
         resp.headers['Cache-Control'] = 'no-store'
         resp.headers['X-Robots-Tag'] = 'noindex, nofollow'

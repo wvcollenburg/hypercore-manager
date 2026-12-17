@@ -386,6 +386,10 @@ def _same_origin_only():
         if not source:
             return None
     source_host = _host_of(source) if source != 'null' else 'null'
+    # a page with Referrer-Policy no-referrer sends Origin: null even to its own site; the browser's own
+    # Sec-Fetch-Site (no page can set it) tells that apart from a sandboxed or cross-site null
+    if source == 'null' and request.headers.get('Sec-Fetch-Site') == 'same-origin':
+        return None
     if source_host and (source_host in _own_hosts() or source_host in _configured_hosts()):
         return None
     app.logger.warning('refused a cross-site %s %s from %r', request.method, request.path, source[:200])

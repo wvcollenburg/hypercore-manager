@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.1]
+
+### Fixed
+- **Guest console, invitations and password reset refused with "Cross-site request refused".** Since 1.8.1, a
+  request that changes something must come from one of HCM's own pages. The guest console, invitation and password
+  reset pages told the browser to send no referrer (their link holds the token), and with that setting browsers send
+  `Origin: null` when a form is submitted. HCM read that as another site: entering the guest code gave a blank page
+  with a 403, and accepting an invitation, choosing a new password or confirming a new e-mail address failed the
+  same way. These pages now send their origin to HCM itself only (the token still never goes to another site), and
+  a form that does come with `Origin: null` is accepted when the browser marks it as coming from HCM's own pages.
+
 ## [1.10.0]
 
 ### Added

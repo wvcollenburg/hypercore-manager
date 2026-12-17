@@ -39,6 +39,21 @@ def test_the_sites_own_pages_and_non_browser_clients_pass(client):
     assert client.get('/api/update/status', headers={'Origin': 'https://evil.example'}).status_code == 401, 'reads are not changed'
 
 
+def test_origin_null_from_the_sites_own_page_passes(client):
+    # a no-referrer page (guest code form, invite, password reset) sends Origin: null to its own site;
+    # the browser marks it Sec-Fetch-Site: same-origin. A sandboxed or cross-site null stays refused.
+    assert client.post('/account/forgot', headers={'Origin': 'null', 'Sec-Fetch-Site': 'same-origin'}).status_code != 403
+    assert client.post('/account/forgot', headers={'Origin': 'null', 'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    assert client.post('/account/forgot', headers={'Origin': 'https://evil.example',
+                                                   'Sec-Fetch-Site': 'same-origin'}).status_code == 403
+
+
+def test_token_pages_do_not_use_no_referrer(repo):
+    # no-referrer makes every POST of the page carry Origin: null: the guest console broke on it (1.8.1-1.10)
+    for f in ('dashboard/guest_api.py', 'dashboard/templates/invite.html', 'dashboard/templates/account.html'):
+        assert 'no-referrer' not in (repo / f).read_text(), f
+
+
 def test_the_session_cookie_is_lax_and_secure_over_https(dash, client):
     assert dash.app.config['SESSION_COOKIE_SAMESITE'] == 'Lax'
     r = client.post('/logout', data={'next': '/invite/' + 'a' * 30})
