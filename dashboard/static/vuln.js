@@ -165,10 +165,11 @@ async function vuLoadOverview() {
       </tbody></table></div>` : `<div class="empty-state">${t(st && !st.enabled ? 'vu.none_off' : 'vu.none')}</div>`}
     ${failed.length ? `<h3 style="margin:18px 0 6px;font-size:14px;">${t('vu.not_scanned')}</h3>
       <div class="um-hint" style="margin-bottom:6px;">${t('vu.not_scanned_hint')}</div>
-      <div class="settings-group"><table class="um-table"><thead><tr><th>${t('vu.col_vm')}</th><th>${t('vu.col_reason')}</th><th>${t('vu.col_when')}</th></tr></thead><tbody>
-      ${failed.map(s => `<tr><td class="um-username">${_vuEsc(s.vm_name || s.vm_uuid)}${matched.has(s.cluster_id + '/' + s.vm_uuid) ? ` <span class="ex-badge off">${t('vu.older_results')}</span>` : ''}</td>
+      <div class="settings-group"><table class="um-table"><thead><tr><th>${t('vu.col_vm')}</th><th>${t('vu.col_reason')}</th><th>${t('vu.col_when')}</th><th></th></tr></thead><tbody>
+      ${failed.map(s => `<tr><td class="um-username"><a href="#" onclick="event.preventDefault(); vuOpenVm(this.dataset.c, this.dataset.v, this.dataset.n)" data-c="${_vuEsc(s.cluster_id)}" data-v="${_vuEsc(s.vm_uuid)}" data-n="${_vuEsc(s.vm_name || s.vm_uuid)}">${_vuEsc(s.vm_name || s.vm_uuid)}</a>${matched.has(s.cluster_id + '/' + s.vm_uuid) ? ` <span class="ex-badge off">${t('vu.older_results')}</span>` : ''}</td>
           <td style="font-size:12px;">${_vuEsc(t('vu.status_' + s.status))}${s.detail ? ': ' + _vuEsc(s.detail) : ''}${/encrypted/i.test(s.detail || '') && can('vuln.keys.manage', s.cluster_id) ? ` <button class="um-action-btn" onclick="vuKeyAdd(this.dataset.k, this.dataset.vm)" data-k="${_vuEsc(((s.detail || '').match(/[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}/i) || [''])[0])}" data-vm="${_vuEsc(/LUKS/.test(s.detail || '') ? s.vm_uuid : '')}">${t('vu.keys_add')}</button>` : ''}</td>
-          <td style="font-size:12px;color:var(--text-muted);">${_vuDate(s.finished_at || s.started_at)}</td></tr>`).join('')}
+          <td style="font-size:12px;color:var(--text-muted);">${_vuDate(s.finished_at || s.started_at)}</td>
+          <td>${_vuMayScan(s.cluster_id, s.vm_uuid) ? `<button class="um-action-btn" onclick="vuScanVm(this.dataset.c, this.dataset.v, this.dataset.n)" data-c="${_vuEsc(s.cluster_id)}" data-v="${_vuEsc(s.vm_uuid)}" data-n="${_vuEsc(s.vm_name || s.vm_uuid)}">${t('vu.scan_now')}</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}
     <div class="um-hint" style="margin-top:14px;">${t('vu.coverage')}</div>`;
 }
@@ -189,6 +190,7 @@ function _vuHeader(st, src, scanner) {
       ${st ? `<div><strong>${_vuEsc(folder)}</strong> ${state}</div>` : ''}
       <div style="flex:1;font-size:12px;">${t('vu.data')} ${srcLine}</div>
       ${st && can('vuln.manage', currentCluster) ? `<button class="um-action-btn" onclick="vuSettings()">${t('vu.settings')}</button>` : ''}
+      ${canSome('vuln.manage', currentCluster) ? `<button class="um-action-btn" onclick="vuPickVm()">${t('vu.scan_vm')}</button>` : ''}
       ${can('vuln.keys.manage', currentCluster) ? `<button class="um-action-btn" onclick="vuKeys()">${t('vu.keys')}</button>` : ''}
       ${can('install.manage') ? `<button class="um-action-btn" onclick="vuRefreshSources()">${t('vu.refresh_data')}</button>` : ''}
       <button class="refresh-btn" onclick="vuLoadOverview()">${t('vu.reload')}</button>
@@ -412,7 +414,24 @@ function vuRenderVm() {
   const notesBy = {};
   for (const n of d.notes || []) notesBy[n.cve + '/' + n.product] = (notesBy[n.cve + '/' + n.product] || 0) + 1;
   const scan = (d.scans || [])[0];
-  const mayScan = can('vuln.manage', vm.cluster_id);
+  const mayScan = _vuMayScan(vm.cluster_id, vm.vm_uuid);
+  const scanning = _vu.scanning === vm.vm_uuid;
+  const scanBtn = mayScan ? `<button class="um-action-btn" onclick="vuScanNow()" ${scanning ? 'disabled' : ''}>${t(scanning ? 'vu.scanning' : 'vu.scan_now')}</button>` : '';
+  if (!st.matched_at && !(st.systems || []).length) {
+    const why = scan && scan.status !== 'running' ? t('vu.last_attempt', {when: _vuDate(scan.finished_at || scan.started_at), status: t('vu.status_' + scan.status)}) + (scan.detail ? ': ' + scan.detail : '') : '';
+    const kid = ((scan && scan.detail || '').match(/[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}/i) || [''])[0];
+    const keyBtn = scan && /encrypted/i.test(scan.detail || '') && can('vuln.keys.manage', vm.cluster_id)
+      ? ` <button class="um-action-btn" onclick="vuKeyAdd(this.dataset.k, this.dataset.vm)" data-k="${_vuEsc(kid)}" data-vm="${_vuEsc(/LUKS/.test(scan.detail || '') ? vm.vm_uuid : '')}">${t('vu.keys_add')}</button>` : '';
+    el.innerHTML = `
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <button class="refresh-btn" onclick="vuLoadOverview()">← ${t('vu.back')}</button>
+      <strong style="font-size:16px;">${_vuEsc(vm.vm_name || vm.vm_uuid)}</strong>
+      <span style="flex:1"></span>${scanBtn}
+    </div>
+    <div class="empty-state">${t(scanning ? 'vu.scanning_hint' : 'vu.not_scanned_yet')}
+      ${why ? `<div style="margin-top:8px;font-size:13px;">${_vuEsc(why)}${keyBtn}</div>` : ''}</div>`;
+    return;
+  }
   el.innerHTML = `
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
       <button class="refresh-btn" onclick="vuLoadOverview()">← ${t('vu.back')}</button>
@@ -421,7 +440,7 @@ function vuRenderVm() {
       ${_vuEolBadge(st.eol_status, (sys.eol || {}).eol)}
       ${sys.pending_reboot ? `<span class="ex-badge warn">${t('vu.reboot_pending')}</span>` : ''}
       <span style="flex:1"></span>
-      ${mayScan ? `<button class="um-action-btn" onclick="vuScanNow()">${t('vu.scan_now')}</button>` : ''}
+      ${scanBtn}
     </div>
     <div class="um-hint" style="margin-bottom:10px;">${t('vu.matched', {when: _vuDate(st.matched_at)})}${scan ? ' · ' + t('vu.last_scan', {when: _vuDate(scan.finished_at || scan.started_at), status: _vuEsc(t('vu.status_' + scan.status))}) : ''}
       ${st.error ? `<div class="um-error" style="margin-top:6px;">${_vuEsc(st.error)}</div>` : ''}
@@ -520,10 +539,76 @@ function _vuApps(apps) {
     </tbody></table>` : ''}</div>`;
 }
 
+function _vuMayScan(cid, vm) { return _exCan('vuln.manage', {cluster_id: cid, vm_uuid: vm}); }
+
 async function vuScanNow() {
   const vm = _vu.vm;
-  try { await _exCall('POST', '/api/backup/vulnscan/scan', {cluster_id: vm.cluster_id, vm_uuid: vm.vm_uuid}); showToast(t('vu.scan_started'), 'ok'); }
-  catch (e) { showToast(e.message, 'err'); }
+  if (!vm || _vu.scanning) return;
+  const t0 = Date.now();
+  try { await _exCall('POST', '/api/backup/vulnscan/scan', {cluster_id: vm.cluster_id, vm_uuid: vm.vm_uuid}); }
+  catch (e) { showToast(e.message, 'err'); return; }
+  showToast(t('vu.scan_started'), 'ok');
+  _vu.scanning = vm.vm_uuid;
+  vuRenderVm();
+  // the read takes seconds to minutes, then the matching runs: reload the page when both are done (or after 10 minutes)
+  let read = null;
+  while (Date.now() - t0 < 600000) {
+    await new Promise(r => setTimeout(r, 5000));
+    if (!_vu.vm || _vu.vm.vm_uuid !== vm.vm_uuid) break;             // the user went elsewhere
+    let d;
+    try { d = await _exCall('GET', `/api/backup/vulnscan/vm?vm=${encodeURIComponent(vm.vm_uuid)}&cluster=${encodeURIComponent(vm.cluster_id)}`); }
+    catch (e) { continue; }
+    const s = (d.scans || [])[0];
+    if (!read && s && s.status !== 'running' && new Date(s.started_at).getTime() >= t0 - 60000) read = s;
+    // done when the VM's results stand on what this read found: matched anew, or the same inventory as before
+    // (the matcher only runs again for a changed one)
+    const current = read && d.status && read.inventory_id && d.status.inventory_id === read.inventory_id;
+    if (read && (current || !['ok', 'partial', 'unchanged'].includes(read.status) || Date.now() - t0 > 300000)) break;
+  }
+  if (_vu.scanning === vm.vm_uuid) _vu.scanning = null;
+  if (_vu.vm && _vu.vm.vm_uuid === vm.vm_uuid) vuOpenVm(vm.cluster_id, vm.vm_uuid, vm.vm_name);
+}
+
+// open a VM's page and scan it at once (the not-scanned list, the VM picker)
+async function vuScanVm(cid, vm, name) {
+  await vuOpenVm(cid, vm, name);
+  vuScanNow();
+}
+
+// Infraviewer's VM list: straight to the VM's page here
+function vuOpenFromVm(vm, name) {
+  _vu.vm = { cluster_id: currentCluster, vm_uuid: vm, vm_name: name };
+  _vu.filter = '';
+  switchTab('vuln');
+}
+
+// any VM of the cluster, also one never scanned (a folder with scanning off, a VM no backup covers)
+async function vuPickVm() {
+  const cid = currentCluster;
+  let vms = [];
+  try { vms = ((await apiFetch('/api/vm-index')) || {}).vms || []; } catch (e) { showToast(e.message, 'err'); return; }
+  // proxies are not scanned
+  vms = vms.filter(v => !(v.tags || []).includes('hcm-proxy') && canVm('vuln.manage', cid, v.uuid, v.tags || [])).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const list = q => vms.filter(v => !q || String(v.name).toLowerCase().includes(q.toLowerCase()))
+    .map(v => `<option value="${_vuEsc(v.uuid)}">${_vuEsc(v.name)}</option>`).join('');
+  const pick = () => { const sel = document.getElementById('vuPickSel'); const o = sel && sel.selectedOptions[0]; return o ? [o.value, o.textContent] : null; };
+  hcmModal({
+    title: _vuEsc(t('vu.scan_vm_title')), width: 'min(520px, 96vw)',
+    body: `<div class="um-hint">${t('vu.scan_vm_hint')}</div>
+      <input class="um-input" id="vuPickQ" placeholder="${_vuEsc(t('vu.pick_filter'))}" style="margin:8px 0;"
+             oninput="const sel = document.getElementById('vuPickSel'); sel.innerHTML = this._list(this.value); sel.selectedIndex = sel.options.length ? 0 : -1"
+             onkeydown="if (event.key === 'Enter') { event.preventDefault(); document.getElementById('vuPickSel')._open(); }">
+      <select class="um-input" id="vuPickSel" size="12" style="width:100%;" ondblclick="this._open()">${list('')}</select>`,
+    buttons: [
+      { label: t('console.cancel'), onClick: h => h.close() },
+      { label: t('vu.open'), onClick: h => { const p = pick(); if (!p) return h.setMsg(t('vu.pick_one')); h.close(); vuOpenVm(cid, p[0], p[1]); } },
+      { label: t('vu.scan_now'), kind: 'primary', onClick: h => { const p = pick(); if (!p) return h.setMsg(t('vu.pick_one')); h.close(); vuScanVm(cid, p[0], p[1]); } },
+    ],
+  });
+  const q = document.getElementById('vuPickQ');
+  if (q) { q._list = list; q.focus(); }
+  const sel = document.getElementById('vuPickSel');
+  if (sel) sel._open = () => { const p = pick(); if (!p) return; for (const h of _hcmModals.slice()) h.close(null); vuOpenVm(cid, p[0], p[1]); };
 }
 
 // ─────────────────────────────────────────────────────────── finding ──

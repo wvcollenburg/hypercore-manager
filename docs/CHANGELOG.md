@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.2]
+
+### Added
+- **Scan a VM that was never scanned.** Before, *Scan now* was only on the page of a VM that already had results, so
+  a VM in a folder with scanning off, or one no backup covers, could not be scanned at all. The Vulnerabilities tab
+  now has **Scan a VM…**: it lists the cluster's VMs you may scan, with a filter on the name, and scans the one you
+  pick or opens its page. A VM without results shows *not scanned yet*, with its last attempt and the reason (and
+  *Add key* when an encrypted disk is what stopped it).
+- **Scan now on the Not scanned list**, on every line, and the VM's name there opens its page.
+- **Vulnerabilities button in a VM's window** (Infraviewer → Details), next to Edit, opens that VM's vulnerability
+  page. Shown to whoever may see the VM's findings, not for proxy VMs (they are never scanned).
+
+- **The browser's Back button works inside HyperCore Manager.** It always left for the previous website, because
+  HyperCore Manager is one page. Back and Forward now go through the tabs, sub-tabs, clusters and VM vulnerability
+  pages you opened. While a dialog is open, Back does nothing, so what you typed in it is not lost.
+
+### Changed
+- **Scan now waits for the result.** The button shows *Scanning…* while the proxy reads the VM and the page refreshes
+  itself when the read is done (up to ten minutes); before, you had to reload by hand.
+
+### Security
+- **Dependencies checked again** (OSV, 79 pins): no pinned package has a known vulnerability. The dashboard image's
+  findings are those listed under 1.10.0: docker compose 5.8.1 and buildx 0.39.1 are still the newest releases and
+  still built with Go 1.27.4.
+
 ## [1.10.1]
 
 ### Fixed

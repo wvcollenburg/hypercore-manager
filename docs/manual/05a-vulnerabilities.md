@@ -26,7 +26,14 @@ for whoever holds *Manage vulnerability scanning* on the folder's clusters) open
   as not scanned.
 
 Scanning needs a backup proxy on the cluster (see the [administration guide](../administration.md)).
-**Scan now** on a VM (same permission) reads it straight away, outside the scan hours.
+**Scan now** on a VM (same permission) reads it straight away, outside the scan hours, also when
+scanning is off for its folder or no backup covers it. It is on the VM's page and on each line under
+**Not scanned**. To scan a VM that has never been scanned, use **Scan a VM…** at the top of the tab: it
+lists the cluster's VMs you may scan, with a filter on the name; **Scan now** reads the one you pick and
+**Open** shows its page (for a VM without results: *not scanned yet*, with the last attempt and its
+reason). The button shows *Scanning…* until the read is done and the page then refreshes itself. A proxy
+reads one VM at a time, so while it is busy a scan is refused; try again a little later. Proxy VMs are
+never scanned and are not listed.
 
 ## Encrypted VMs: unlock keys
 
@@ -93,7 +100,7 @@ the VMs at or near **end of support**, outdated programs, and muted findings (co
 the other tiles). The table lists every scanned VM with its operating system and the same counts,
 worst first; **Checked** says when it was last compared with the data.
 
-**Not scanned** lists the VMs whose newest read failed, with the reason. They are never left out
+**Not scanned** lists the VMs whose newest read failed, with the reason and a **Scan now** button. They are never left out
 silently: a VM that cannot be read is a gap, and the list shows it. When an older read exists, its
 results are still shown and marked *older results shown*.
 

@@ -1734,6 +1734,7 @@
           <button class="refresh-btn" id="vmSnapBtn" hidden onclick="openVmAct('snapshot', vmDetailActiveUuid)" data-i18n="va.snapshot">Snapshot</button>
           <button class="refresh-btn" id="vmCloneBtn" hidden onclick="openVmAct('clone', vmDetailActiveUuid)" data-i18n="va.clone">Clone</button>
           <button class="refresh-btn" id="vmEditBtn" hidden onclick="openVmEdit(vmDetailActiveUuid)" data-i18n="ve.edit">Edit</button>
+          <button class="refresh-btn" id="vmVulnBtn" hidden data-i18n="nav.vuln" data-i18n-title="vu.iv_hint">Vulnerabilities</button>
           <button class="refresh-btn" id="vmWhoBtn" hidden data-i18n="acc.who_btn">Who has access</button>
           <button class="refresh-btn" id="vmGuestBtn" hidden data-i18n="gc.outside_btn">Outside access…</button>
           <button class="refresh-btn" id="vmConsoleBtn" hidden onclick="openVmConsole(currentCluster, vmDetailActiveUuid)" data-i18n="console.open" data-i18n-title="console.open_hint" title="Open this VM's console in a new window">Console</button>
@@ -2688,6 +2689,14 @@ async function openVmModal(vmUuid) {
   const outBtn = document.getElementById('vmGuestBtn');
   if (outBtn) { outBtn.hidden = !canVm('guest_console.request', currentCluster, vm.uuid, vt);
                 outBtn.onclick = () => gcForm(canVm('guest_console.grant', currentCluster, vm.uuid, vt) ? 'grant' : 'request', {cluster_id: currentCluster, vm_uuid: vm.uuid}); }
+  // straight to the VM's page in the Vulnerabilities tab, when that tab is there for this user; proxies are not
+  // scanned (their tag from the VM itself as well: the VM index may not be loaded yet)
+  const vulnBtn = document.getElementById('vmVulnBtn');
+  if (vulnBtn) {
+    const proxy = [...vt, ...String(vm.tag || '').split(',')].map(x => x.trim()).includes('hcm-proxy');
+    vulnBtn.hidden = !!document.getElementById('navTabVuln')?.hidden || proxy || !canVm('vuln.view', currentCluster, vm.uuid, vt);
+    vulnBtn.onclick = () => { closeVmModal(); vuOpenFromVm(vm.uuid, vm.name); };
+  }
   const whoBtn = document.getElementById('vmWhoBtn');
   if (whoBtn) { whoBtn.hidden = !canNode('users.manage', (CLUSTERS.find(c => c.cluster_id === currentCluster) || {}).folder_id); whoBtn.onclick = () => acWho(currentCluster, vm.uuid, vm.name); }
   document.getElementById('vmDetailBackdrop').classList.add('visible');
@@ -8264,6 +8273,7 @@ async function checkDataQuality() {
 <script src="/static/access.js"></script>
 <script src="/static/mail.js"></script>
 <script src="/static/vuln.js"></script>
+<script src="/static/nav.js"></script>
 
 <div id="dataQualityBanner"></div>
 

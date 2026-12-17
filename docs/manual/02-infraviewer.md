@@ -50,6 +50,10 @@ and on its **Performance** tab CPU, network, and per-disk IOPS and latency over 
 pick, which is where a "the VM is slow" question usually gets its answer. The window remembers
 which tab you used last.
 
+**Vulnerabilities**, at the top of the VM's window, opens the VM's page on the Vulnerabilities tab (see
+[chapter 05a](05a-vulnerabilities.md)), for whoever may see the VM's vulnerabilities. It is not shown
+for proxy VMs, which are not scanned, or when the Vulnerabilities module is off.
+
 **Edit** (administrators only) opens all of the VM's settings and its power actions. Change what
 you need; the bottom of the window says which changes apply live (growing or adding a disk,
 inserting or ejecting an ISO, name, tags, schedule, affinity, replications) and which need the VM

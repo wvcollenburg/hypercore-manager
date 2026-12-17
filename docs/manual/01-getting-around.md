@@ -40,6 +40,10 @@ breadcrumb. The user menu (your initials, far right) holds Modules for administr
 installation, Account, the Manual and Sign out. The language selector offers English, Dutch, French
 and German.
 
+**Back and Forward.** The browser's Back button returns to the previous tab, sub-tab, cluster or VM page
+you opened in HyperCore Manager, and Forward goes the other way; only from the first page you opened
+does Back leave HyperCore Manager. While a dialog is open, Back does nothing: close the dialog first.
+
 **Light and dark.** The dashboard follows your computer's light or dark setting. **☾ Dark** /
 **☀ Light** in the top bar overrides that for this browser; the login page, the console and the
 manual follow the same choice.
