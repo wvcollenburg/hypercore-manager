@@ -131,6 +131,12 @@
   .nav-tab[hidden] { display: none; }
 
   .main { padding: 24px 32px; }
+  /* switching cluster: the old cluster's view dims and a spinner says the new one is loading */
+  .main.cl-switching > * { opacity: .35; pointer-events: none; transition: opacity .15s; }
+  .cl-switch-busy { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 900; display: flex;
+    align-items: center; gap: 12px; padding: 14px 22px; background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 8px; box-shadow: var(--shadow-md); font-size: 14px; color: var(--text-primary); }
+  .cl-switch-busy .spinner { margin: 0; }
   .tab-content { display: none; }
   .tab-content.active { display: block; }
 
@@ -3733,11 +3739,14 @@ function _clusterScopeUi() {
   return full;
 }
 
+let _lastVmLoad = null;
 async function refreshAll() {
   window._hcmBooted = true;
   const full = _clusterScopeUi();
   if (!full) setStatus(true);
-  await Promise.all([full ? loadNodes() : null, loadVMs(), full ? loadMigrations() : null, full ? loadForecastRuns() : null,
+  // the VM list is what a cluster opens on: a cluster switch waits for it (_clusterSwitchBusy), not for the rest
+  _lastVmLoad = loadVMs();
+  await Promise.all([full ? loadNodes() : null, _lastVmLoad, full ? loadMigrations() : null, full ? loadForecastRuns() : null,
                      full ? loadPredictions() : null, can('install.manage') || !window.HCM_ACCESS ? loadModules() : null,
                      full ? loadActivity() : null,
                      document.getElementById('ivpanel-media')?.classList.contains('active') ? loadMedia() : null]);
@@ -6258,30 +6267,59 @@ function selectCluster(id) {
   try { localStorage.setItem(CLUSTER_LS_KEY, id); } catch (_) {}
   _renderClusterRail(CLUSTERS.filter(c => c.enabled));
   _updateBreadcrumbs();
-  if (typeof refreshAll === 'function') refreshAll();
+  // the spinner waits for what is on screen: the VM list (or the open tab's own data), not every background load
+  const loads = [];
+  const onSettings = !!document.getElementById('tab-settings')?.classList.contains('active');
+  if (typeof refreshAll === 'function') { refreshAll(); if (_lastVmLoad && !onSettings) loads.push(_lastVmLoad); }
   if (typeof checkDataQuality === 'function') checkDataQuality();
-  _reloadClusterScopedViews();
+  loads.push(..._reloadClusterScopedViews());
   const settingsTab = document.getElementById('tab-settings');
-  if (settingsTab && settingsTab.classList.contains('active') && typeof loadSettings === 'function') loadSettings();
+  if (settingsTab && settingsTab.classList.contains('active') && typeof loadSettings === 'function') loads.push(loadSettings());
+  _clusterSwitchBusy(id, loads);
+}
+
+// switching cluster takes a few seconds before the new data is in: dim the view and show a spinner meanwhile
+// (only after 150 ms, so a quick switch does not flicker; at most 30 s, so a hanging call never locks the page)
+let _clSwitchSeq = 0;
+function _clusterSwitchBusy(id, loads) {
+  const seq = ++_clSwitchSeq;
+  const main = document.querySelector('.main');
+  const show = setTimeout(() => {
+    if (seq !== _clSwitchSeq || !main) return;
+    main.classList.add('cl-switching');
+    let box = document.getElementById('clSwitchBusy');
+    if (!box) { box = document.createElement('div'); box.id = 'clSwitchBusy'; box.className = 'cl-switch-busy'; box.setAttribute('role', 'status'); document.body.appendChild(box); }
+    const name = (CLUSTERS.find(c => c.cluster_id === id) || {}).name || '';
+    box.innerHTML = `<div class="spinner"></div><span>${_clEsc(t('clusters.switching', {name}))}</span>`;
+  }, 150);
+  const done = () => {
+    clearTimeout(show);
+    if (seq !== _clSwitchSeq) return;          // a newer switch owns the spinner now
+    main?.classList.remove('cl-switching');
+    document.getElementById('clSwitchBusy')?.remove();
+  };
+  Promise.race([Promise.allSettled(loads.map(p => Promise.resolve(p))), new Promise(r => setTimeout(r, 30000))]).then(done);
 }
 
 function _reloadClusterScopedViews() {
   // views that load once behind a flag must forget the previous cluster; the ones currently
-  // on screen reload right away, the others on their next visit
+  // on screen reload right away, the others on their next visit. Returns the loads it started.
+  const loads = [];
   if (typeof _sentinelLoaded !== 'undefined') _sentinelLoaded = false;
   if (typeof _balancerSettingsLoaded !== 'undefined') _balancerSettingsLoaded = false;
   if (document.getElementById('tab-sentinel')?.classList.contains('active')) {
-    if (typeof loadSentinel === 'function') loadSentinel();
+    if (typeof loadSentinel === 'function') loads.push(loadSentinel());
     const p = document.querySelector('.sentinel-sub-tab.active')?.dataset.spanel;
     if (p && p !== 'overview' && typeof switchSentinelPanel === 'function') switchSentinelPanel(p);
   }
-  if (document.getElementById('tab-clusterbalancer')?.classList.contains('active') && typeof loadBalancerSettings === 'function') loadBalancerSettings();
-  if (document.getElementById('tab-exports')?.classList.contains('active') && typeof loadExports === 'function') loadExports();
+  if (document.getElementById('tab-clusterbalancer')?.classList.contains('active') && typeof loadBalancerSettings === 'function') loads.push(loadBalancerSettings());
+  if (document.getElementById('tab-exports')?.classList.contains('active') && typeof loadExports === 'function') loads.push(loadExports());
   else if (typeof _exProbe === 'function') _exProbe();          // the Backup tab shows per cluster
   if (typeof _vu !== 'undefined') {                              // the Vulnerabilities tab too: back to the folder's overview
     _vu.vm = null;
-    if (document.getElementById('tab-vuln')?.classList.contains('active')) loadVuln();
+    if (document.getElementById('tab-vuln')?.classList.contains('active')) loads.push(loadVuln());
   }
+  return loads;
 }
 
 function _clusterFormHtml(prefix, c) {

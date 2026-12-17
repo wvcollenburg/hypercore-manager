@@ -464,6 +464,7 @@ window.LANG = {
 
   // cluster registry, selection rail, onboarding
   'clusters.rail_title': "Clusters",
+  'clusters.switching': "Chargement de {name}…",
   'clusters.title': "Clusters",
   'clusters.subtitle': "Clusters HyperCore gérés par cette installation",
   'clusters.add': "Ajouter un cluster",

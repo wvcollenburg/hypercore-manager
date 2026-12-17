@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.1]
+
+### Changed
+- **Switching cluster shows that it is loading.** The new cluster's data takes a few seconds, and until now the old
+  cluster's view stayed on screen unchanged, as if nothing happened. The view now dims, with "Loading <cluster>…"
+  in the middle, until the new cluster's VM list (or the open tab's own data) is shown. A quick switch shows
+  nothing, and the dimming never lasts longer than 30 seconds.
+
+### Security
+- Dependencies checked again (OSV, 79 pins): nothing found. No image or dependency changed since 1.11.0, whose
+  whole-stack check (same day) still applies.
+
 ## [1.11.0]
 
 ### Security
