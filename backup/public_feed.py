@@ -43,8 +43,10 @@ def summary(cluster_ids: list[str], vm_uuid: str | None = None) -> list[dict]:
     vm_clause = ' AND f.vm_uuid = %s' if vm_uuid else ''
     params: list = [cluster_ids] + ([vm_uuid] if vm_uuid else [])
     counts = {}
+    # MATERIALIZED: the mute check runs once per finding. Inlined, PostgreSQL repeated it in each of the eight
+    # FILTERs below (measured on 317k open findings: 6.4 s inlined, 1.7 s materialized, with migration 068's index).
     for r in db._all(f'''
-            WITH x AS (SELECT f.cluster_id, f.vm_uuid, f.severity, f.kev, {db._MUTED} AS muted, {db._ACKED} AS acked
+            WITH x AS MATERIALIZED (SELECT f.cluster_id, f.vm_uuid, f.severity, f.kev, {db._MUTED} AS muted, {db._ACKED} AS acked
                          FROM vuln.findings f WHERE f.cluster_id = ANY(%s::uuid[]) AND f.state <> 'fixed'{vm_clause})
             SELECT cluster_id::text AS cluster_id, vm_uuid,
                    COUNT(*) FILTER (WHERE NOT muted AND kev) AS known_exploited,
