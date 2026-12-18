@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.1]
+
+### Fixed
+- **`/public-api/v1/metrics` took close to a minute on a larger installation and could make HCM unresponsive.**
+  Its InfluxDB queries filtered clusters with `contains()`, which InfluxDB cannot hand to its storage engine, so
+  every later step ran over raw data; it also looked up the VMs and the vulnerabilities twice per scrape. Scrapes
+  that outlasted Prometheus' timeout then piled up on HCM. Now every cluster filter is one InfluxDB can push down,
+  each lookup is made once per request, and a client's `/metrics` is built once at a time and reused for 30 seconds.
+- The same InfluxDB fix speeds up `/clusters`, `/alerts`, `/vms` and the event pass, the dashboard's cluster alerts
+  and the overview page. The cluster-alert query read every measurement of every listed cluster for an hour
+  before picking out the conditions; since 1.13.0 the event pass ran it for all clusters every minute.
+- A test now refuses `contains()` in any InfluxDB tag filter.
+
+### Security
+- Dependencies checked again (OSV): 81 pins, nothing found. No dependency changed.
+
 ## [1.13.0]
 
 ### Added
