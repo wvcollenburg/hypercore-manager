@@ -198,3 +198,17 @@ def test_backup_forwarding_uses_the_cluster_check(repo):
     assert 'body_cluster(payload, cid, {c.cluster_id for c in _visible_clusters(perm_for_body)}' in body
     assert "payload['cluster_id'] = cid" not in body, 'the old unconditional override'
     assert 'COPY dashboard/forwarding.py .' in (repo / 'dashboard' / 'Dockerfile').read_text(), 'the image needs the module'
+
+
+def test_no_flux_tag_filter_uses_contains(repo):
+    """contains() is not pushed down to InfluxDB's storage engine: every later filter and last() then run in the
+    query engine over raw points (1.8.1: 16 s for the alert history; 1.13.0: 51 s for /metrics). Use
+    public_data.flux_in, which writes a regex for ids."""
+    bad = []
+    for path in sorted(repo.glob('*/*.py')):
+        if path.parts[-2] == 'tests' or path.name == 'public_data.py':
+            continue
+        for i, line in enumerate(path.read_text().splitlines(), 1):
+            if 'contains(value: r' in line and not line.lstrip().startswith('#'):
+                bad.append(f'{path.parts[-2]}/{path.name}:{i}')
+    assert not bad, bad

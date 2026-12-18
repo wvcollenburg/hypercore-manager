@@ -279,6 +279,7 @@ def api(dash, monkeypatch):
     monkeypatch.setattr(dash, '_backup_json', lambda m, p, b=None, timeout=20: (0, None))
     monkeypatch.setattr(dash, '_client_ip', lambda: '198.51.100.7')
     monkeypatch.setattr(pa, '_now', lambda: NOW) if hasattr(pa, '_now') else None
+    dash._public.metrics_cache.clear()      # one app for all tests: no answer of another test
     state.client = dash.app.test_client()
     state.auth = {'Authorization': f'Bearer {token}'}
     return state
@@ -414,3 +415,27 @@ def test_events_hide_install_wide_events_from_a_client_below_the_root(api, dash,
     q, params = next((s, p) for s, p in seen if 'FROM events.log e' in s)
     assert 'OR e.cluster_id IS NULL' in q and 'backup.%' in params
     assert api.client.get('/public-api/v1/events?type=DROP%20TABLE', headers=api.auth).status_code == 400
+
+
+# ── /metrics: InfluxDB load (1.13.1) ──────────────────────────────────────────────────────────────────
+def test_metrics_asks_influx_each_thing_once_pushed_down_and_reuses_the_answer(api, dash, monkeypatch):
+    """1.13.0 took 51 s on an MSP installation: contains() kept every query out of InfluxDB's storage engine, the
+    VM lookup ran twice per scrape, and scrapes that outlasted Prometheus' timeout piled up."""
+    queries = []
+    monkeypatch.setattr(dash, '_influx_records', lambda flux: queries.append(flux) or [])
+    r = api.client.get('/public-api/v1/metrics', headers=api.auth)
+    assert r.status_code == 200 and 'hcm_scrape_duration_seconds' in r.get_data(as_text=True)
+    assert queries, 'the build asks InfluxDB'
+    assert len(queries) == len(set(queries)), 'no query twice within one scrape'
+    assert not [q for q in queries if 'contains(' in q], 'cluster filters InfluxDB can push down'
+    n = len(queries)
+    assert api.client.get('/public-api/v1/metrics', headers=api.auth).get_data() == r.get_data()
+    assert len(queries) == n, 'a second scrape within the cache time builds nothing'
+
+
+def test_flux_in_is_a_regex_for_ids_and_contains_otherwise():
+    assert public_data.flux_in('cluster_id', ['a1-b2', 'c3', 'a1-b2']) == 'r["cluster_id"] =~ /^(a1-b2|c3)$/'
+    assert public_data.flux_in('cluster_id', []) == 'false'
+    assert public_data.flux_in('x', ['a/b']) == 'contains(value: r["x"], set: ["a/b"])', 'never a regex it could break'
+    q = public_data.flux_latest('metrics', 'vm_metrics', ('cpu_usage',), [C1, C2])
+    assert q.count('|> filter(') == 1 and '|> last()' in q and 'contains(' not in q

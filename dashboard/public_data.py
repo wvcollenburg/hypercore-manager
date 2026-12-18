@@ -8,6 +8,7 @@ a record is (time, values) where values carries the tags plus `_field` and `_val
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import Iterable
 
@@ -19,17 +20,35 @@ def _set(values) -> str:
     return '[' + ', '.join(json.dumps(v) for v in values) + ']'
 
 
+_TAG_VALUE = re.compile(r'^[A-Za-z0-9-]+$')
+
+
+def flux_in(tag: str, values) -> str:
+    """A Flux predicate "tag is one of values" that InfluxDB can push down to its storage engine.
+
+    A regex on a tag is pushed down; contains() is not, and a filter InfluxDB cannot push down makes every step
+    after it (other filters, last()) run in the query engine over the raw points: all fields of the measurement,
+    or with the filter first all measurements, of every listed cluster (measured: 1.13.0's /metrics took 51 s
+    on an MSP installation, InfluxDB at 145 % CPU). Values that are not plain ids (never so for cluster and VM
+    uuids) fall back to contains()."""
+    vals = list(dict.fromkeys(str(v) for v in values))
+    if not vals:
+        return 'false'
+    if all(_TAG_VALUE.match(v) for v in vals):
+        return f'r[{json.dumps(tag)}] =~ /^({"|".join(vals)})$/'
+    return f'contains(value: r[{json.dumps(tag)}], set: {_set(vals)})'
+
+
 def flux_latest(bucket: str, measurement: str, fields: Iterable[str], cluster_ids: list[str],
                 vm_uuid: str | None = None) -> str:
-    """The newest point of each series of `measurement` for these fields and clusters."""
+    """The newest point of each series of `measurement` for these fields and clusters. One filter that InfluxDB
+    pushes down whole, last() included (see flux_in)."""
     fl = ' or '.join(f'r["_field"] == {json.dumps(f)}' for f in fields)
-    vm = f'\n      |> filter(fn: (r) => r["vm_uuid"] == {json.dumps(vm_uuid)})' if vm_uuid else ''
+    vm = f' and r["vm_uuid"] == {json.dumps(vm_uuid)}' if vm_uuid else ''
     return f'''
     from(bucket: "{bucket}")
       |> range(start: -{WINDOW})
-      |> filter(fn: (r) => r["_measurement"] == {json.dumps(measurement)})
-      |> filter(fn: (r) => contains(value: r["cluster_id"], set: {_set(cluster_ids)})){vm}
-      |> filter(fn: (r) => {fl})
+      |> filter(fn: (r) => r["_measurement"] == {json.dumps(measurement)} and ({fl}) and {flux_in('cluster_id', cluster_ids)}{vm})
       |> last()
     '''
 

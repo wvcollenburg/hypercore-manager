@@ -9,20 +9,16 @@ Everything in here is pure so it is unit-tested without InfluxDB.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Iterable
 
 WINDOW_MINUTES = 15      # newer than this, or the cluster has no figures (the collector writes every minute)
 
 
-def _flux_set(values) -> str:
-    return '[' + ', '.join(json.dumps(v) for v in values) + ']'
-
-
 def flux_queries(bucket: str, cluster_ids: list[str]) -> tuple[str, str]:
     """(drives, vms): the newest sample per drive (used and capacity) and per VM inventory series."""
-    only = f'|> filter(fn: (r) => contains(value: r["cluster_id"], set: {_flux_set(cluster_ids)}))'
+    from public_data import flux_in      # pushed down to storage, contains() is not
+    only = f'|> filter(fn: (r) => {flux_in("cluster_id", cluster_ids)})'
     drives = f'''
     from(bucket: "{bucket}")
       |> range(start: -{WINDOW_MINUTES}m)

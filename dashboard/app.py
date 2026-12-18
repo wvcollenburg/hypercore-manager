@@ -70,6 +70,7 @@ import hypercore_tasks
 import hcm_crypto
 import storage_summary
 import cluster_stats
+import public_data
 from versioning import latest_semver_tag, is_newer, origin_to_web_url, resolve_apply, move_to_tag
 from forwarding import body_cluster
 from alerts import ALERT_LEVELS, ALERT_SEVERITY, active_items, condition_episodes, ms_iso
@@ -776,14 +777,13 @@ def _replica_sources(client, vms: dict) -> None:
         return
     fresh = max(60, int(_stale_seconds()))
     cids = full
-    uuids = ', '.join(f'"{u}"' for u in sorted(wanted))
     found: dict[str, dict] = {}
     for table in client.query_api().query(org=INFLUX_ORG, query=f"""
         from(bucket: "{INFLUX_BUCKET}")
           |> range(start: -{fresh}s)
           {_flux_clusters(cids)}
           |> filter(fn: (r) => r["_measurement"] == "vm_inventory" and r["_field"] == "num_vcpu")
-          |> filter(fn: (r) => contains(value: r["vm_uuid"], set: [{uuids}]))
+          |> filter(fn: (r) => {public_data.flux_in("vm_uuid", wanted)})
           |> last()"""):
         for rec in table.records:
             found[rec.values.get('vm_uuid')] = {'name': rec.values.get('vm_name') or '',
@@ -2647,13 +2647,10 @@ def backup_proxy(sub):
 # sessions found by the console check. Mutes live in config.notice_mutes, shared by all users.
 # An overview, not alerting: up to one slow poll (5 min) late; HyperCore alerts by itself.
 # =============================================================================
-def _flux_set(values) -> str:
-    return '[' + ', '.join(json.dumps(v) for v in values) + ']'
-
-
 def _flux_clusters(cids: list[str]) -> str:
-    """Flux filter line restricting a query to several clusters (all of them visible to the user)."""
-    return f'|> filter(fn: (r) => contains(value: r["cluster_id"], set: {_flux_set(cids)}))'
+    """Flux filter line restricting a query to several clusters (all of them visible to the user). A regex, which
+    InfluxDB pushes down to storage: contains() is not, and made every later step read raw points (public_data.flux_in)."""
+    return f'|> filter(fn: (r) => {public_data.flux_in("cluster_id", cids)})'
 
 
 def _active_conditions(cids: list[str]) -> dict[str, list[dict]]:

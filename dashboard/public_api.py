@@ -34,6 +34,7 @@ BASE = '/public-api/v1'
 API_VERSION = '1.0.0'
 SPEC_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'openapi', 'public-v1.json')
 TOKEN_FAILURES_PER_IP = 30            # wrong tokens from one address in LOGIN window: 429 for that address
+METRICS_CACHE_SECONDS = 30            # one /metrics answer per client is reused this long (Prometheus scrapes ~60 s)
 EVENT_READ_GUARD_SECONDS = 5          # only events at least this old are returned (writers commit late)
 EVENT_DEFAULT_HOURS = 48              # no `since`: the last 48 hours (William, 2026-12-18)
 EVENT_RETENTION_DAYS = 90
@@ -327,7 +328,21 @@ def register(app, public, h: SimpleNamespace):
             return []
         return h.influx(public_data.flux_latest(h.influx_bucket, measurement, fields, cids, vm_uuid))
 
+    def memo(name: str, fn, *args):
+        """Within one request, the same lookup is made once (/metrics needs the VMs, nodes and vulnerabilities for
+        both its cluster and its VM families)."""
+        if not has_request_context():
+            return fn(*args)
+        cache = g.setdefault('pub_memo', {})
+        k = (name,) + tuple(tuple(a) if isinstance(a, list) else a for a in args)
+        if k not in cache:
+            cache[k] = fn(*args)
+        return cache[k]
+
     def node_data(cids: list[str]):
+        return memo('node_data', _node_data, cids)
+
+    def _node_data(cids: list[str]):
         recs = latest('node_metrics', ('cpu_usage', 'total_mem_usage_bytes', 'mem_size', 'num_threads'), cids)
         rows = []
         if cids:
@@ -337,6 +352,9 @@ def register(app, public, h: SimpleNamespace):
         return public_data.nodes(recs, rows), public_data.freshness(recs)
 
     def vm_data(cids: list[str], vm_uuid: str | None = None) -> list[dict]:
+        return [dict(r) for r in memo('vm_data', _vm_data, cids, vm_uuid)]   # callers add keys: copies
+
+    def _vm_data(cids: list[str], vm_uuid: str | None = None) -> list[dict]:
         inv = latest('vm_inventory', ('num_vcpu', 'mem_bytes', 'snapshot_count'), cids, vm_uuid)
         cpu = latest('vm_metrics', ('cpu_usage',), cids, vm_uuid)
         vsd = latest('vsd_metrics', ('read_iops', 'write_iops'), cids, vm_uuid)
@@ -358,6 +376,9 @@ def register(app, public, h: SimpleNamespace):
         return {(r['cluster_id'], r['vm_uuid']): r for r in body.get('vms') or []}, True
 
     def vuln_rows(cids: list[str], vm_uuid=None) -> tuple[list[dict], bool]:
+        return memo('vuln_rows', _vuln_rows, cids, vm_uuid)
+
+    def _vuln_rows(cids: list[str], vm_uuid=None) -> tuple[list[dict], bool]:
         if not cids:
             return [], True
         status, body = h.backup_call('POST', 'public/vuln-summary', {'clusters': cids, 'vm_uuid': vm_uuid})
@@ -854,9 +875,31 @@ def register(app, public, h: SimpleNamespace):
         return _json(out)
 
     # ── 3.14 Prometheus ────────────────────────────────────────────────────────────────────────────
+    metrics_cache: dict[str, tuple[float, str]] = {}
+    metrics_locks: dict[str, threading.Lock] = {}
+    metrics_guard = threading.Lock()
+
     @app.route(BASE + '/metrics')
     @public('public API: Bearer token, checked by public_api')
     def pub_metrics():
+        """One build at a time per client, and the answer reused for METRICS_CACHE_SECONDS: a scrape that comes in
+        while one is being built waits for it and gets the same answer. Without this, scrapes that outlast
+        Prometheus' timeout pile up on HCM (seen on 1.13.0: one every minute, each 50+ s)."""
+        key = g.pub_client['client_id']
+        with metrics_guard:
+            lock = metrics_locks.setdefault(key, threading.Lock())
+            if len(metrics_cache) > 1000:
+                metrics_cache.clear()
+        with lock:
+            hit = metrics_cache.get(key)
+            if hit and time.monotonic() - hit[0] < METRICS_CACHE_SECONDS:
+                body = hit[1]
+            else:
+                body = build_metrics()
+                metrics_cache[key] = (time.monotonic(), body)
+        return Response(body, mimetype='text/plain; version=0.0.4; charset=utf-8')
+
+    def build_metrics() -> str:
         started = time.monotonic()
         a = acc()
         lines: list[str] = []
@@ -955,7 +998,7 @@ def register(app, public, h: SimpleNamespace):
         m.family('hcm_scrape_duration_seconds', 'gauge', 'How long HCM took to answer this scrape.')
         m.sample('hcm_scrape_duration_seconds', round(time.monotonic() - started, 3), {})
         m.render()
-        return Response('\n'.join(lines) + '\n', mimetype='text/plain; version=0.0.4; charset=utf-8')
+        return '\n'.join(lines) + '\n'
 
     # ── the spec ───────────────────────────────────────────────────────────────────────────────────
     @app.route(BASE + '/openapi.json')
@@ -975,7 +1018,8 @@ def register(app, public, h: SimpleNamespace):
         raise Problem(404)
 
     # for the event pass (event_sources): the same data the endpoints read, without a request
-    return SimpleNamespace(public_alert=public_alert, node_data=node_data, replication_rows=replication_rows)
+    return SimpleNamespace(public_alert=public_alert, node_data=node_data, replication_rows=replication_rows,
+                           metrics_cache=metrics_cache)
 
 
 # ── shaping, pure ─────────────────────────────────────────────────────────────────────────────────────
