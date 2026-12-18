@@ -383,11 +383,13 @@ def _failures_query(sql: str, params: tuple, fetch: bool = False):
 
 
 def login_locked(login: str, client: str) -> bool:
-    """Too many failed sign-ins in the window, for this login or from this client address."""
+    """Too many failed sign-ins in the window, for this login or from this client address. Wrong public API
+    tokens (step api_token) have their own limit in public_api: a broken integration in an office must not lock
+    that office's people out of the dashboard."""
     row = _failures_query(
         f'''SELECT COUNT(*) FILTER (WHERE login = %s) AS by_login, COUNT(*) FILTER (WHERE client = %s) AS by_client
               FROM config.login_failures WHERE at > NOW() - INTERVAL '{LOGIN_WINDOW_MINUTES} minutes'
-               AND (login = %s OR client = %s)''',
+               AND step <> 'api_token' AND (login = %s OR client = %s)''',
         (_login_key(login), client or '', _login_key(login), client or ''), fetch=True)
     if not row:
         return False

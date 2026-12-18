@@ -238,8 +238,9 @@ def test_rbac_migration_upgrade_runs_once(repo):
     for table in ('config.roles', 'config.groups', 'config.group_members', 'config.assignments', 'config.access_audit',
                   'config.permissions_known'):
         assert f'CREATE TABLE IF NOT EXISTS {table}' in sql, table
+    seeds = sql + (repo / 'postgres' / 'init' / '067_public_api.sql').read_text()   # API reader came later
     for key in rbac.BUILTIN_ROLES:
-        assert f"'{key}'," in sql, f'built-in role {key} is not seeded'
+        assert f"'{key}'," in seeds or f"'{key}';" in seeds, f'built-in role {key} is not seeded'
 
 
 def test_access_frontend_uses_no_browser_popups(repo):

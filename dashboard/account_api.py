@@ -30,6 +30,9 @@ RESETS_PER_HOUR = 3
 
 PAGE = {
     'en': {
+        'api_title': "Confirm the contact address of an API client",
+        'api_sub': "{email} is to receive the warnings of the API client \u201c{name}\u201d in HyperCore Manager: a token that is about to expire, that is not used, or that calls more than usual.",
+        'api_done': "Done. {email} receives the warnings of \u201c{name}\u201d.",
         'forgot_title': "Forgot your password?", 'forgot_sub': "Enter the email address you sign in with. If it has an account, a link to choose a new password is mailed to it.",
         'email': "Email address", 'send': "Send link",
         'forgot_sent': "If {email} has an account, a mail with a link is on its way. The link works for {minutes} minutes.",
@@ -43,6 +46,9 @@ PAGE = {
         'sign_in': "Sign in", 'back': "Back to sign in",
     },
     'nl': {
+        'api_title': "Bevestig het contactadres van een API-client",
+        'api_sub': "{email} krijgt de waarschuwingen van de API-client \u201c{name}\u201d in HyperCore Manager: een token dat bijna verloopt, dat niet gebruikt wordt, of dat meer aanroept dan gewoonlijk.",
+        'api_done': "Klaar. {email} krijgt de waarschuwingen van \u201c{name}\u201d.",
         'forgot_title': "Wachtwoord vergeten?", 'forgot_sub': "Vul het e-mailadres in waarmee je inlogt. Heeft het een account, dan krijgt het een link om een nieuw wachtwoord te kiezen.",
         'email': "E-mailadres", 'send': "Link sturen",
         'forgot_sent': "Als {email} een account heeft, is er een mail met een link onderweg. De link werkt {minutes} minuten.",
@@ -56,6 +62,9 @@ PAGE = {
         'sign_in': "Inloggen", 'back': "Terug naar inloggen",
     },
     'de': {
+        'api_title': "Kontaktadresse eines API-Clients bestätigen",
+        'api_sub': "{email} soll die Warnungen des API-Clients \u201e{name}\u201c in HyperCore Manager erhalten: ein Token, das bald abläuft, nicht genutzt wird oder mehr Aufrufe macht als üblich.",
+        'api_done': "Erledigt. {email} erhält die Warnungen von \u201e{name}\u201c.",
         'forgot_title': "Passwort vergessen?", 'forgot_sub': "Geben Sie die E-Mail-Adresse ein, mit der Sie sich anmelden. Hat sie ein Konto, erhält sie einen Link zur Wahl eines neuen Passworts.",
         'email': "E-Mail-Adresse", 'send': "Link senden",
         'forgot_sent': "Wenn {email} ein Konto hat, ist eine Mail mit einem Link unterwegs. Der Link funktioniert {minutes} Minuten.",
@@ -69,6 +78,9 @@ PAGE = {
         'sign_in': "Anmelden", 'back': "Zurück zur Anmeldung",
     },
     'fr': {
+        'api_title': "Confirmer l'adresse de contact d'un client API",
+        'api_sub': "{email} recevra les avertissements du client API \u00ab {name} \u00bb dans HyperCore Manager : un jeton qui va expirer, qui n'est pas utilisé, ou qui fait plus d'appels que d'habitude.",
+        'api_done': "Terminé. {email} reçoit les avertissements de \u00ab {name} \u00bb.",
         'forgot_title': "Mot de passe oublié ?", 'forgot_sub': "Saisissez l'adresse e-mail avec laquelle vous vous connectez. Si elle a un compte, un lien pour choisir un nouveau mot de passe lui est envoyé.",
         'email': "Adresse e-mail", 'send': "Envoyer le lien",
         'forgot_sent': "Si {email} a un compte, un e-mail avec un lien est en route. Le lien fonctionne {minutes} minutes.",
@@ -165,7 +177,7 @@ def register(app, requires, public, h):
     """h: the checks shared with access_api (top, actor, me_id)."""
 
     def page(state, status=200, **vals):
-        t = {k: v.format(**{'minutes': RESET_MINUTES, 'hours': EMAIL_MINUTES // 60, 'email': '', 'new': '', 'old': '', **vals})
+        t = {k: v.format(**{'minutes': RESET_MINUTES, 'hours': EMAIL_MINUTES // 60, 'email': '', 'new': '', 'old': '', 'name': '', **vals})
              for k, v in PAGE[_lang()].items()}
         return render_template('account.html', state=state, t=t, lang=_lang(), **vals), status
 

@@ -203,6 +203,8 @@ def vm_index(cluster_id: str, fresh: bool = False) -> list[dict]:
                     'vlans': sorted({str(n.get('vlan')) for n in nics if n.get('vlan') is not None}),
                     'isos': mounted, 'disks': [d.get('name') for d in devs if d.get('name') and d.get('type') != 'IDE_CDROM'],
                     'os': v.get('operatingSystem') or '', 'machine': v.get('machineType') or '',
-                    'node': nodes.get(v.get('nodeUUID')) or ''})
+                    'node': nodes.get(v.get('nodeUUID')) or '',
+                    'nics': [{'mac': n.get('macAddress'), 'vlan': n.get('vlan'), 'ipv4': n.get('ipv4Addresses') or []}
+                             for n in nics]})
     _index_cache[cluster_id] = (_t.monotonic(), out)
     return out

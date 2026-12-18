@@ -18,6 +18,7 @@ users, backup targets and proxies) are in [administration.md](../administration.
 | [Vulnerabilities](05a-vulnerabilities.md) | the agentless scan: what is read and when, findings grouped by what to do, notes, acknowledge and mute, mails, coverage and limits |
 | [Settings](06-settings.md) | clusters (in the tenant tree), tunables, access (users, groups, roles, tenants, guest console, audit), the open console session check and console log, mail, targets and proxies (overview; details in the administration guide) |
 | [Modules and Account](07-modules-and-account.md) | the data-module view and your own account |
+| [Integrations](10-integrations.md) | the public API for monitoring, SIEM, ticketing and CMDB tools: API clients and tokens, what you can read, events, push by webhook and syslog, Prometheus, recipes |
 
 **Roles decide what you see.** Access is given per role and per place: the whole installation, an
 MSP, a customer, a folder, a cluster, the VMs with a tag, or one VM (Settings → Access). You see the

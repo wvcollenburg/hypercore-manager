@@ -77,11 +77,14 @@ PERMISSIONS: dict[str, dict] = {
     'groups.manage':          {'area': 'people', 'level': 'node', 'implies': []},
     'roles.manage':           {'area': 'people', 'level': 'node', 'implies': []},
     'audit.view':             {'area': 'people', 'level': 'node', 'implies': []},
+    # API clients for outside tools (plans/PLAN-public-api.md): tokens placed at a tree node, read-only in v1
+    'api.manage':             {'area': 'integrations', 'level': 'node', 'implies': []},
     # the installation itself: updater, global defaults, modules. Root only, never below.
     'install.manage':         {'area': 'install', 'level': 'root', 'implies': []},
 }
 
-AREAS = ('overview', 'vms', 'backup', 'vulnerabilities', 'backup_infra', 'console_check', 'guest_console', 'clusters', 'people', 'install')
+AREAS = ('overview', 'vms', 'backup', 'vulnerabilities', 'backup_infra', 'console_check', 'guest_console', 'clusters', 'people',
+         'integrations', 'install')
 LEVELS = ('vm', 'cluster', 'node', 'root')
 VM_LEVEL = frozenset(k for k, v in PERMISSIONS.items() if v['level'] == 'vm')
 CLUSTER_LEVEL = frozenset(k for k, v in PERMISSIONS.items() if v['level'] == 'cluster')
@@ -121,7 +124,15 @@ BUILTIN_ROLES: dict[str, dict] = {
         'backup.download', 'backup.restore.file', 'backup.restore.full', 'backup.verify', 'backup.delete',
         'backup.import'])},
     'viewer': {'name': 'Viewer', 'perms': expand(['cluster.view', 'vm.view', 'backup.view'])},
+    # for API clients (the public API): what the read endpoints need, nothing else. Its own role rather than
+    # Viewer, so a later change to Viewer for the UI never widens what tokens read.
+    'api_reader': {'name': 'API reader', 'perms': expand(['cluster.view', 'vm.view', 'backup.view', 'vuln.view'])},
 }
+
+# What an API client's role may hold in v1 (read-only): a role with anything else is refused for a client.
+API_READABLE = frozenset({'cluster.view', 'vm.view', 'backup.view', 'vuln.view'})
+# where an API client can be placed: never on a tag or one VM (its rights are whole clusters)
+API_SCOPE_KINDS = ('root', 'node', 'cluster')
 
 # what a pre-RBAC non-admin user could do on the clusters of their folders (used only until the
 # upgrade modal has given them real assignments; see access_db.legacy_grants)

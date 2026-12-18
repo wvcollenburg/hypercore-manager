@@ -5010,7 +5010,7 @@ async function loadSettings() {
   // each sub-tab shows for whoever holds its permission somewhere
   const show = {
     tunables: can('cluster.view', currentCluster) || can('cluster.settings'),
-    users: can('users.manage') || can('groups.manage') || can('roles.manage') || can('audit.view') || can('cluster.manage') || canAnyVmPerm('guest_console.request'),
+    users: can('users.manage') || can('groups.manage') || can('roles.manage') || can('audit.view') || can('cluster.manage') || can('api.manage') || canAnyVmPerm('guest_console.request'),
     shares: can('backup.targets.manage') || can('backup.proxies.manage'),
     console: can('console_check.manage') || can('console.audit') || canAnyVmPerm('console.audit'),
     mail: can('install.manage'),
@@ -8523,6 +8523,7 @@ async function checkDataQuality() {
 <script src="/static/access.js"></script>
 <script src="/static/mail.js"></script>
 <script src="/static/vuln.js"></script>
+<script src="/static/api_clients.js"></script>
 <script src="/static/nav.js"></script>
 
 <div id="dataQualityBanner"></div>

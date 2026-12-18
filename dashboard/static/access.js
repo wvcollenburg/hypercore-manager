@@ -193,7 +193,7 @@ function _accAncestors(nodeId) {
 function canSettings() {
   return ['cluster.settings', 'cluster.manage', 'users.manage', 'groups.manage', 'roles.manage', 'audit.view',
           'backup.targets.manage', 'backup.proxies.manage', 'console_check.manage', 'console.audit', 'install.manage',
-          'guest_console.grant', 'guest_console.request'].some(p => can(p) || canAnyVmPerm(p));
+          'guest_console.grant', 'guest_console.request', 'api.manage'].some(p => can(p) || canAnyVmPerm(p));
 }
 
 function _accMe() {
@@ -343,6 +343,7 @@ function renderAccessPanel() {
     ['tree', t('acc.tab_tree'), can('tree.manage') || can('users.manage') || can('cluster.manage')],
     ['guest', t('acc.tab_guest') + (_ac.guestPending ? ` (${_ac.guestPending})` : ''), canAnyVmPerm('guest_console.request')],
     ['audit', t('acc.tab_audit'), can('audit.view')],
+    ['api', t('acc.tab_api'), can('api.manage')],
   ].filter(x => x[2]);
   if (!tabs.some(x => x[0] === _ac.tab)) _ac.tab = tabs[0][0];
   const newPerms = (_ac.data.new_permissions || []);
@@ -360,7 +361,7 @@ function renderAccessPanel() {
       <div id="acBody"></div>
     </div>`;
   ({ users: _acRenderUsers, groups: _acRenderGroups, roles: _acRenderRoles, tree: _acRenderTree, audit: _acRenderAudit,
-     guest: (window.acRenderGuest || (() => {})) })[_ac.tab]();
+     guest: (window.acRenderGuest || (() => {})), api: (window.acRenderApi || (() => {})) })[_ac.tab]();
 }
 
 function canAnyVmPerm(perm) {

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="same-origin">
+<title>HyperCore Manager — public API</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/vendor/swagger-ui/swagger-ui.css">
+<style>
+  body { margin: 0; font-family: "IBM Plex Sans", system-ui, sans-serif; }
+  .hcm-docs-bar { display: flex; gap: 16px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--border); }
+  .hcm-docs-bar a { color: inherit; }
+  .hcm-docs-off { margin: 16px 20px; padding: 12px 14px; border-radius: 6px; background: var(--bg-nested); border: 1px solid var(--warn); }
+  .swagger-ui .topbar { display: none; }
+</style>
+</head>
+<body>
+  <div class="hcm-docs-bar"><strong>HyperCore Manager</strong><span>public API v1</span><span style="flex:1"></span>
+    <a href="/public-api/v1/openapi.json">openapi.json</a><a href="/">← {{ back }}</a></div>
+  {% if not enabled %}<div class="hcm-docs-off">{{ off_text }}</div>{% endif %}
+  <div id="swagger-ui"></div>
+  {% if enabled %}
+  <script src="/static/vendor/swagger-ui/swagger-ui-bundle.js"></script>
+  <script>
+    // "Authorize" takes an API client's token: Try it out then runs with that client's rights, never with the
+    // signed-in user's (the public API ignores the session cookie)
+    window.ui = SwaggerUIBundle({
+      url: '/public-api/v1/openapi.json',
+      dom_id: '#swagger-ui',
+      deepLinking: true,
+      persistAuthorization: false,
+      tryItOutEnabled: false,
+      displayRequestDuration: true,
+      defaultModelsExpandDepth: 0,
+      // the schema first, as HyperCore's own Swagger: the examples look like live answers, and nothing has
+      // been called until Execute is pressed. The examples stay one click away (Example Value).
+      defaultModelRendering: 'model',
+      defaultModelExpandDepth: 1,
+    });
+  </script>
+  {% endif %}
+</body>
+</html>

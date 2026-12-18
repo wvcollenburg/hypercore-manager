@@ -1,0 +1,2975 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "HyperCore Manager public API",
+  "version": "1.0.0",
+  "description": "Read-only access to what HyperCore Manager knows about your clusters: health, VMs, alerts, backups,\nvulnerabilities, capacity forecasts, replication and an event stream, for SOC, NOC, ITSM and monitoring tools.\n\n**Authentication.** Every call needs `Authorization: Bearer hcm_<id>_<secret>`. An administrator creates the\ntoken under Settings → Users and access → API clients; it is shown once. The token's place in the tree\n(whole installation, an MSP, a customer, a folder or a cluster) decides what it sees. Something outside that\nreach answers `404`, as if it did not exist.\n\n**Stable contract.** v1 only grows: new fields and endpoints can appear, so ignore fields you do not know.\nEnumerations can get new values: treat an unknown value as \"other\". Every field in a schema is always present;\n`null` means not known or not applicable.\n\n**Times** are UTC, ISO-8601, second precision (`2026-12-18T09:14:03Z`). **Units** are bytes, seconds, counts and\nratios from 0 to 1; never GB or percent.\n\n**Limits.** 600 calls a minute per client, then `429` with `Retry-After`. Every answer carries\n`RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`.\n\n**Errors** are RFC 9457 problem details (`application/problem+json`).\n"
+ },
+ "servers": [
+  {
+   "url": "/public-api/v1"
+  }
+ ],
+ "security": [
+  {
+   "bearer": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Installation"
+  },
+  {
+   "name": "Clusters"
+  },
+  {
+   "name": "VMs"
+  },
+  {
+   "name": "Alerts and events"
+  },
+  {
+   "name": "Backups"
+  },
+  {
+   "name": "Vulnerabilities"
+  },
+  {
+   "name": "Capacity and replication"
+  },
+  {
+   "name": "Monitoring"
+  }
+ ],
+ "paths": {
+  "/status": {
+   "get": {
+    "tags": [
+     "Installation"
+    ],
+    "operationId": "getStatus",
+    "summary": "HCM version, modules, data freshness per cluster, and this token",
+    "description": "The first call to make, and a good health check. Needs no particular permission.",
+    "responses": {
+     "200": {
+      "description": "The status.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Status"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/folders": {
+   "get": {
+    "tags": [
+     "Installation"
+    ],
+    "operationId": "listFolders",
+    "summary": "The folders (MSPs, customers, folders) this token can see",
+    "description": "Ordered by path.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of folders.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Folder"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/clusters": {
+   "get": {
+    "tags": [
+     "Clusters"
+    ],
+    "operationId": "listClusters",
+    "summary": "Clusters with their state, node and VM counts, capacity and open alerts",
+    "description": "Ordered by name. Needs cluster.view.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of clusters.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Cluster"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/clusters/{cluster_id}": {
+   "get": {
+    "tags": [
+     "Clusters"
+    ],
+    "operationId": "getCluster",
+    "summary": "One cluster",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster_id"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The cluster.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Cluster"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/clusters/{cluster_id}/nodes": {
+   "get": {
+    "tags": [
+     "Clusters"
+    ],
+    "operationId": "listNodes",
+    "summary": "The nodes of a cluster",
+    "description": "Ordered by peer id. Nodes that left the cluster are not listed.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster_id"
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of nodes.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Node"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/vms": {
+   "get": {
+    "tags": [
+     "VMs"
+    ],
+    "operationId": "listVms",
+    "summary": "VMs with their state, size, current load, protection and vulnerability counts",
+    "description": "Ordered by cluster, then name. Needs vm.view. `protected` is null without backup.view on the VM's cluster,\n`vulnerabilities` is null without vuln.view or before the VM was scanned. When the backup service does\nnot answer, `unavailable` names it and those fields are null.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "description": "running, stopped, paused or other. Repeat or separate with commas for more than one.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tag",
+      "in": "query",
+      "description": "A HyperCore tag, exact match. Repeat for more than one (any of them).",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of VMs.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Vm"
+             }
+            },
+            "unavailable": {
+             "$ref": "#/components/schemas/Unavailable"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/clusters/{cluster_id}/vms/{vm_uuid}": {
+   "get": {
+    "tags": [
+     "VMs"
+    ],
+    "operationId": "getVm",
+    "summary": "One VM",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster_id"
+     },
+     {
+      "$ref": "#/components/parameters/vm_uuid"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The VM.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Vm"
+          },
+          {
+           "properties": {
+            "unavailable": {
+             "$ref": "#/components/schemas/Unavailable"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/clusters/{cluster_id}/vms/{vm_uuid}/metrics": {
+   "get": {
+    "tags": [
+     "VMs"
+    ],
+    "operationId": "getVmMetrics",
+    "summary": "History of a VM's CPU, network and disk IO",
+    "description": "At most 31 days per call and at most 2,000 points per series: a step that would give more is raised.\nWithout from and to: the last 24 hours.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster_id"
+     },
+     {
+      "$ref": "#/components/parameters/vm_uuid"
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "step",
+      "in": "query",
+      "description": "Seconds per point, at least 60. Default 300.",
+      "schema": {
+       "type": "integer",
+       "minimum": 60,
+       "default": 300
+      }
+     },
+     {
+      "name": "fields",
+      "in": "query",
+      "description": "cpu_ratio, rx_bits, tx_bits, read_iops, write_iops. Default all.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The series.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VmMetrics"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/alerts": {
+   "get": {
+    "tags": [
+     "Alerts and events"
+    ],
+    "operationId": "listAlerts",
+    "summary": "What is wrong right now",
+    "description": "HyperCore conditions, backup notices and open consoles, as on the dashboard. Muted alerts are left out unless\ninclude_muted=true. Ordered by severity, then since. For a history of what opened and closed, use /events.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "$ref": "#/components/parameters/severity"
+     },
+     {
+      "name": "include_muted",
+      "in": "query",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of alerts.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Alert"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/backups/status": {
+   "get": {
+    "tags": [
+     "Backups"
+    ],
+    "operationId": "listBackupStatus",
+    "summary": "Per VM whether it is protected, its last success and whether it is late",
+    "description": "Needs backup.view. A VM is late 2 hours after the preferred finish of the next run after its last success.\nOrdered by cluster, then VM name. 503 when the backup service does not answer.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "name": "protected",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "name": "late",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of VMs.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/BackupStatus"
+             }
+            },
+            "unavailable": {
+             "$ref": "#/components/schemas/Unavailable"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/backups/runs": {
+   "get": {
+    "tags": [
+     "Backups"
+    ],
+    "operationId": "listBackupRuns",
+    "summary": "Finished backup runs, oldest first, to poll with a cursor",
+    "description": "Without since: the last 48 hours. Pass next_cursor back as since to get only what finished after it; an empty\npage returns the same cursor. Runs show up 5 seconds after they finish.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "$ref": "#/components/parameters/vm"
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "description": "COMPLETE, ERROR or SKIPPED.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/since"
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of runs.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/BackupRun"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/vulnerabilities/summary": {
+   "get": {
+    "tags": [
+     "Vulnerabilities"
+    ],
+    "operationId": "listVulnerabilitySummary",
+    "summary": "Per VM the open findings by severity, the operating systems and their support status",
+    "description": "Needs vuln.view. Muted findings are not counted as open. Ordered by known exploited, critical, name.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "name": "kev",
+      "in": "query",
+      "description": "true for only VMs with an open known-exploited finding.",
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of VMs.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/VulnSummary"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/vulnerabilities/findings": {
+   "get": {
+    "tags": [
+     "Vulnerabilities"
+    ],
+    "operationId": "listFindings",
+    "summary": "Findings in the order they changed, to keep a copy up to date",
+    "description": "Pass next_cursor back as since to get the findings that changed after it (a new finding, fixed, reopened,\na new severity or fix). Without since: all findings matching the filters. Default state: open.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "$ref": "#/components/parameters/vm"
+     },
+     {
+      "name": "severity",
+      "in": "query",
+      "description": "critical, high, medium, low, negligible, unknown.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kev",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "description": "open (default) or fixed, or both.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/since"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000,
+       "default": 500
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of findings.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Finding"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/capacity": {
+   "get": {
+    "tags": [
+     "Capacity and replication"
+    ],
+    "operationId": "listCapacity",
+    "summary": "Foresight's forecasts of when a resource runs out",
+    "description": "The newest forecast per cluster, node and resource. Soonest first.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "name": "resource",
+      "in": "query",
+      "description": "cpu, ram, storage_capacity, storage_latency, network.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "severity",
+      "in": "query",
+      "description": "critical, warning, info.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of forecasts.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Capacity"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/replication": {
+   "get": {
+    "tags": [
+     "Capacity and replication"
+    ],
+    "operationId": "listReplication",
+    "summary": "HyperCore replication per VM, and whether it still moves",
+    "description": "Replication counts as moving when a new replicated snapshot appears or blocks are being sent. 60 minutes\nwithout movement on an enabled replication is stalled.\n",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/cluster"
+     },
+     {
+      "$ref": "#/components/parameters/folder"
+     },
+     {
+      "$ref": "#/components/parameters/vm"
+     },
+     {
+      "name": "stalled",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/cursor"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of replications.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Page"
+          },
+          {
+           "properties": {
+            "items": {
+             "type": "array",
+             "items": {
+              "$ref": "#/components/schemas/Replication"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/events": {
+   "get": {
+    "tags": [
+     "Alerts and events"
+    ],
+    "operationId": "listEvents",
+    "summary": "The event stream, for a SIEM or ticketing system",
+    "description": "Something opened, resolved, or happened once. Poll with since: pass next_cursor back unchanged. Without since:\nthe last 48 hours; since=start: everything kept (90 days). Events show up 5 seconds after they are written,\nso nothing is skipped. When the cursor is older than what is kept, `gap` is true.\n\nOne problem keeps one `dedup_key` from open to resolved: use it as the ticket key. Install-wide events\n(`access.*`) only reach tokens placed on the whole installation.\n",
+    "parameters": [
+     {
+      "name": "since",
+      "in": "query",
+      "description": "next_cursor of the previous call, or `start`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "description": "An event type, or a prefix such as `backup.*`. Repeat for more than one.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/severity"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000,
+       "default": 500
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A page of events, oldest first.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EventPage"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/metrics": {
+   "get": {
+    "tags": [
+     "Monitoring"
+    ],
+    "operationId": "getMetrics",
+    "summary": "Prometheus metrics",
+    "description": "The Prometheus text format, for Prometheus, Grafana Agent, Zabbix or PRTG. Each sample has the labels\n`cluster` and `cluster_id`; VM samples also `vm` and `vm_uuid`. What a family covers follows the token's\npermissions. Scrape every 60 seconds or slower.\n",
+    "responses": {
+     "200": {
+      "description": "The metrics.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        },
+        "example": "# HELP hcm_cluster_up 1 if HCM has data from the cluster of the last 5 minutes.\n# TYPE hcm_cluster_up gauge\nhcm_cluster_up{cluster=\"cl-a\",cluster_id=\"2f6a…\",folder=\"Customer A\"} 1\n"
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  },
+  "/openapi.json": {
+   "get": {
+    "tags": [
+     "Installation"
+    ],
+    "operationId": "getSpec",
+    "summary": "This specification",
+    "description": "Readable without a token; at most 60 calls a minute per address.",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "The OpenAPI document.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Problem"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "bearer": {
+    "type": "http",
+    "scheme": "bearer",
+    "bearerFormat": "hcm_<id>_<secret>"
+   }
+  },
+  "parameters": {
+   "cluster_id": {
+    "name": "cluster_id",
+    "in": "path",
+    "required": true,
+    "schema": {
+     "type": "string",
+     "format": "uuid"
+    }
+   },
+   "vm_uuid": {
+    "name": "vm_uuid",
+    "in": "path",
+    "required": true,
+    "description": "The HyperCore UUID of the VM.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "cluster": {
+    "name": "cluster",
+    "in": "query",
+    "description": "Cluster UUID. Repeat for more than one.",
+    "schema": {
+     "type": "string",
+     "format": "uuid"
+    }
+   },
+   "folder": {
+    "name": "folder",
+    "in": "query",
+    "description": "Folder UUID; covers every cluster below it. Repeat for more than one.",
+    "schema": {
+     "type": "string",
+     "format": "uuid"
+    }
+   },
+   "vm": {
+    "name": "vm",
+    "in": "query",
+    "description": "VM UUID. Repeat for more than one.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "severity": {
+    "name": "severity",
+    "in": "query",
+    "description": "critical, warning, notice, info. Repeat or separate with commas.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "limit": {
+    "name": "limit",
+    "in": "query",
+    "schema": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "default": 100
+    }
+   },
+   "cursor": {
+    "name": "cursor",
+    "in": "query",
+    "description": "next_cursor of the previous page, unchanged.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "since": {
+    "name": "since",
+    "in": "query",
+    "description": "next_cursor of the previous call, unchanged.",
+    "schema": {
+     "type": "string"
+    }
+   }
+  },
+  "responses": {
+   "Problem": {
+    "description": "An error: 400 a parameter, 401 no valid token, 403 an address outside the token's allow list, 404 not found\nor out of reach, 405 not a read, 429 too many calls (see Retry-After), 503 a module does not answer.\n",
+    "content": {
+     "application/problem+json": {
+      "schema": {
+       "$ref": "#/components/schemas/Problem"
+      }
+     }
+    }
+   }
+  },
+  "schemas": {
+   "Problem": {
+    "type": "object",
+    "required": [
+     "type",
+     "title",
+     "status",
+     "detail",
+     "instance"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "about:blank"
+     },
+     "title": {
+      "type": "string"
+     },
+     "status": {
+      "type": "integer"
+     },
+     "detail": {
+      "type": "string"
+     },
+     "instance": {
+      "type": "string"
+     }
+    },
+    "example": {
+     "type": "about:blank",
+     "title": "Unauthorized",
+     "status": 401,
+     "detail": "the token is not valid",
+     "instance": "/public-api/v1/vms"
+    }
+   },
+   "Time": {
+    "type": [
+     "string",
+     "null"
+    ],
+    "format": "date-time"
+   },
+   "Unavailable": {
+    "type": "array",
+    "description": "Modules that did not answer; the fields they fill are null.",
+    "items": {
+     "type": "string",
+     "examples": [
+      "backup",
+      "vulnerabilities"
+     ]
+    }
+   },
+   "Page": {
+    "type": "object",
+    "required": [
+     "items",
+     "next_cursor",
+     "as_of"
+    ],
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "next_cursor": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Pass it back as cursor (or since) for the next page; null on the last page."
+     },
+     "as_of": {
+      "$ref": "#/components/schemas/Time"
+     }
+    }
+   },
+   "Status": {
+    "type": "object",
+    "required": [
+     "hcm_version",
+     "api_version",
+     "time",
+     "modules",
+     "clusters",
+     "client"
+    ],
+    "properties": {
+     "hcm_version": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "api_version": {
+      "type": "string"
+     },
+     "time": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "modules": {
+      "type": "object",
+      "required": [
+       "backup",
+       "vulnerabilities",
+       "foresight"
+      ],
+      "properties": {
+       "backup": {
+        "type": "boolean"
+       },
+       "vulnerabilities": {
+        "type": "boolean"
+       },
+       "foresight": {
+        "type": "boolean"
+       }
+      }
+     },
+     "clusters": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "cluster_id",
+        "name",
+        "reachable",
+        "last_poll",
+        "data_age_seconds"
+       ],
+       "properties": {
+        "cluster_id": {
+         "type": "string",
+         "format": "uuid"
+        },
+        "name": {
+         "type": "string"
+        },
+        "reachable": {
+         "type": "boolean",
+         "description": "HCM has data from the cluster of the last 5 minutes."
+        },
+        "last_poll": {
+         "$ref": "#/components/schemas/Time"
+        },
+        "data_age_seconds": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        }
+       }
+      }
+     },
+     "client": {
+      "type": "object",
+      "required": [
+       "name",
+       "expires_at"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "expires_at": {
+        "$ref": "#/components/schemas/Time"
+       }
+      }
+     }
+    },
+    "example": {
+     "hcm_version": "1.13.0",
+     "api_version": "1.0.0",
+     "time": "2026-12-18T09:14:03Z",
+     "modules": {
+      "backup": true,
+      "vulnerabilities": true,
+      "foresight": true
+     },
+     "clusters": [
+      {
+       "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+       "name": "Amsterdam-01",
+       "reachable": true,
+       "last_poll": "2026-12-18T09:13:41Z",
+       "data_age_seconds": 22
+      }
+     ],
+     "client": {
+      "name": "SOC Contoso",
+      "expires_at": "2027-12-18T09:00:00Z"
+     }
+    }
+   },
+   "Folder": {
+    "type": "object",
+    "required": [
+     "folder_id",
+     "name",
+     "level",
+     "parent_id",
+     "path"
+    ],
+    "properties": {
+     "folder_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "name": {
+      "type": "string"
+     },
+     "level": {
+      "type": "string",
+      "description": "msp, customer or folder; may get new values."
+     },
+     "parent_id": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "null at the top of what this token sees."
+     },
+     "path": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "example": {
+     "folder_id": "9c0b6a7e-3f1d-4c2a-8e55-1b2c3d4e5f60",
+     "name": "Contoso",
+     "level": "customer",
+     "parent_id": null,
+     "path": [
+      "Contoso"
+     ]
+    }
+   },
+   "Cluster": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "name",
+     "folder_id",
+     "hypercore_version",
+     "api_version",
+     "state",
+     "nodes",
+     "vms",
+     "capacity",
+     "alerts_open",
+     "last_poll"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "name": {
+      "type": "string"
+     },
+     "folder_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "hypercore_version": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "api_version": {
+      "type": "string",
+      "enum": [
+       "v1",
+       "v2"
+      ]
+     },
+     "state": {
+      "type": "string",
+      "description": "ok, warning, critical (a critical alert or a node offline) or unreachable (no data of the last 5 minutes).",
+      "enum": [
+       "ok",
+       "warning",
+       "critical",
+       "unreachable"
+      ]
+     },
+     "nodes": {
+      "type": "object",
+      "required": [
+       "total",
+       "online",
+       "maintenance",
+       "witness"
+      ],
+      "properties": {
+       "total": {
+        "type": "integer"
+       },
+       "online": {
+        "type": "integer"
+       },
+       "maintenance": {
+        "type": "integer"
+       },
+       "witness": {
+        "type": "integer"
+       }
+      }
+     },
+     "vms": {
+      "type": "object",
+      "required": [
+       "total",
+       "running"
+      ],
+      "properties": {
+       "total": {
+        "type": "integer"
+       },
+       "running": {
+        "type": "integer"
+       }
+      }
+     },
+     "capacity": {
+      "type": "object",
+      "required": [
+       "storage_bytes_total",
+       "storage_bytes_used",
+       "memory_bytes_total",
+       "memory_bytes_allocated",
+       "vcpu_allocated",
+       "cpu_threads"
+      ],
+      "properties": {
+       "storage_bytes_total": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "storage_bytes_used": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "memory_bytes_total": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "memory_bytes_allocated": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "Memory of the running VMs."
+       },
+       "vcpu_allocated": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "vCPUs of the running VMs."
+       },
+       "cpu_threads": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       }
+      }
+     },
+     "alerts_open": {
+      "$ref": "#/components/schemas/SeverityCounts"
+     },
+     "last_poll": {
+      "$ref": "#/components/schemas/Time"
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "name": "Amsterdam-01",
+     "folder_id": "9c0b6a7e-3f1d-4c2a-8e55-1b2c3d4e5f60",
+     "hypercore_version": "9.4.30.217736",
+     "api_version": "v2",
+     "state": "warning",
+     "nodes": {
+      "total": 3,
+      "online": 3,
+      "maintenance": 0,
+      "witness": 0
+     },
+     "vms": {
+      "total": 42,
+      "running": 38
+     },
+     "capacity": {
+      "storage_bytes_total": 21990232555520,
+      "storage_bytes_used": 9895604649984,
+      "memory_bytes_total": 824633720832,
+      "memory_bytes_allocated": 412316860416,
+      "vcpu_allocated": 152,
+      "cpu_threads": 144
+     },
+     "alerts_open": {
+      "critical": 0,
+      "warning": 1,
+      "notice": 2,
+      "info": 0
+     },
+     "last_poll": "2026-12-18T09:13:41Z"
+    }
+   },
+   "SeverityCounts": {
+    "type": "object",
+    "required": [
+     "critical",
+     "warning",
+     "notice",
+     "info"
+    ],
+    "properties": {
+     "critical": {
+      "type": "integer"
+     },
+     "warning": {
+      "type": "integer"
+     },
+     "notice": {
+      "type": "integer"
+     },
+     "info": {
+      "type": "integer"
+     }
+    }
+   },
+   "Node": {
+    "type": "object",
+    "required": [
+     "node_uuid",
+     "peer_id",
+     "lan_ip",
+     "online",
+     "in_cluster",
+     "maintenance",
+     "witness",
+     "allow_running_vms",
+     "cpu_ratio",
+     "cpu_threads",
+     "memory_bytes_total",
+     "memory_bytes_used",
+     "vms_running"
+    ],
+    "properties": {
+     "node_uuid": {
+      "type": "string"
+     },
+     "peer_id": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "lan_ip": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "online": {
+      "type": "boolean"
+     },
+     "in_cluster": {
+      "type": "boolean"
+     },
+     "maintenance": {
+      "type": "boolean"
+     },
+     "witness": {
+      "type": "boolean",
+      "description": "A witness node runs no VMs."
+     },
+     "allow_running_vms": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "cpu_ratio": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "cpu_threads": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "memory_bytes_total": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "memory_bytes_used": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "vms_running": {
+      "type": "integer"
+     }
+    },
+    "example": {
+     "node_uuid": "4c1d7e2a-0b9f-4e8d-a1c2-3b4d5e6f7a80",
+     "peer_id": 1,
+     "lan_ip": "10.0.0.11",
+     "online": true,
+     "in_cluster": true,
+     "maintenance": false,
+     "witness": false,
+     "allow_running_vms": true,
+     "cpu_ratio": 0.31,
+     "cpu_threads": 48,
+     "memory_bytes_total": 274877906944,
+     "memory_bytes_used": 151397597184,
+     "vms_running": 13
+    }
+   },
+   "Vm": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "vm_uuid",
+     "name",
+     "state",
+     "node_uuid",
+     "tags",
+     "description",
+     "os",
+     "machine_type",
+     "vcpu",
+     "memory_bytes",
+     "disks",
+     "nics",
+     "snapshot_count",
+     "current",
+     "as_of",
+     "protected",
+     "is_backup_proxy",
+     "vulnerabilities"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "state": {
+      "type": "string",
+      "description": "running, stopped, paused or other; may get new values."
+     },
+     "node_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "description": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "os": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "HyperCore's operating system hint, such as os_windows_server_2019."
+     },
+     "machine_type": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "vcpu": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "memory_bytes": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "disks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "name",
+        "type",
+        "capacity_bytes",
+        "allocated_bytes"
+       ],
+       "properties": {
+        "name": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "type": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "capacity_bytes": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "allocated_bytes": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        }
+       }
+      }
+     },
+     "nics": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "description": "null when HCM could not read the VM's devices from HyperCore.",
+      "items": {
+       "type": "object",
+       "required": [
+        "mac",
+        "vlan",
+        "ipv4"
+       ],
+       "properties": {
+        "mac": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "vlan": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "ipv4": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         },
+         "description": "As the guest agent reports them; empty without one."
+        }
+       }
+      }
+     },
+     "snapshot_count": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "current": {
+      "type": "object",
+      "required": [
+       "cpu_ratio",
+       "read_iops",
+       "write_iops"
+      ],
+      "properties": {
+       "cpu_ratio": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "read_iops": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "write_iops": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      }
+     },
+     "as_of": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "protected": {
+      "type": [
+       "boolean",
+       "null"
+      ],
+      "description": "Has an enabled backup plan. null without backup.view."
+     },
+     "is_backup_proxy": {
+      "type": "boolean"
+     },
+     "vulnerabilities": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "required": [
+       "known_exploited",
+       "critical",
+       "high"
+      ],
+      "properties": {
+       "known_exploited": {
+        "type": "integer"
+       },
+       "critical": {
+        "type": "integer"
+       },
+       "high": {
+        "type": "integer"
+       }
+      }
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "name": "app01",
+     "state": "running",
+     "node_uuid": "4c1d7e2a-0b9f-4e8d-a1c2-3b4d5e6f7a80",
+     "tags": [
+      "web",
+      "prod"
+     ],
+     "description": "Front end",
+     "os": "os_windows_server_2019",
+     "machine_type": "uefi",
+     "vcpu": 4,
+     "memory_bytes": 8589934592,
+     "disks": [
+      {
+       "name": "C",
+       "type": "VIRTIO_DISK",
+       "capacity_bytes": 107374182400,
+       "allocated_bytes": 64424509440
+      }
+     ],
+     "nics": [
+      {
+       "mac": "7C:4C:58:00:00:01",
+       "vlan": 20,
+       "ipv4": [
+        "10.20.0.15"
+       ]
+      }
+     ],
+     "snapshot_count": 2,
+     "current": {
+      "cpu_ratio": 0.125,
+      "read_iops": 40.0,
+      "write_iops": 95.5
+     },
+     "as_of": "2026-12-18T09:13:41Z",
+     "protected": true,
+     "is_backup_proxy": false,
+     "vulnerabilities": {
+      "known_exploited": 0,
+      "critical": 2,
+      "high": 11
+     }
+    }
+   },
+   "VmMetrics": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "vm_uuid",
+     "from",
+     "to",
+     "step",
+     "series"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "from": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "to": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "step": {
+      "type": "integer"
+     },
+     "series": {
+      "type": "object",
+      "description": "Per field a list of [time, value] pairs.",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": [
+          "string",
+          "number"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "from": "2026-12-17T09:15:00Z",
+     "to": "2026-12-18T09:15:00Z",
+     "step": 300,
+     "series": {
+      "cpu_ratio": [
+       [
+        "2026-12-17T09:15:00Z",
+        0.12
+       ],
+       [
+        "2026-12-17T09:20:00Z",
+        0.18
+       ]
+      ]
+     }
+    }
+   },
+   "Alert": {
+    "type": "object",
+    "required": [
+     "alert_id",
+     "cluster_id",
+     "source",
+     "kind",
+     "code",
+     "severity",
+     "title",
+     "node_uuid",
+     "vm_uuid",
+     "since",
+     "muted_until"
+    ],
+    "properties": {
+     "alert_id": {
+      "type": "string",
+      "description": "Stable while the alert is open; equals the dedup_key of its event."
+     },
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "source": {
+      "type": "string",
+      "description": "hypercore, backup or hcm; may get new values."
+     },
+     "kind": {
+      "type": "string"
+     },
+     "code": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "severity": {
+      "type": "string",
+      "description": "critical, warning, notice or info; may get new values."
+     },
+     "title": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "node_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "vm_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "since": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "muted_until": {
+      "$ref": "#/components/schemas/Time"
+     }
+    },
+    "example": {
+     "alert_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10:condition:diskHealth:4c1d7e2a-0b9f-4e8d-a1c2-3b4d5e6f7a80",
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "source": "hypercore",
+     "kind": "condition",
+     "code": "diskHealth",
+     "severity": "warning",
+     "title": "Drive 3 reports errors",
+     "node_uuid": "4c1d7e2a-0b9f-4e8d-a1c2-3b4d5e6f7a80",
+     "vm_uuid": null,
+     "since": "2026-12-17T22:41:00Z",
+     "muted_until": null
+    }
+   },
+   "BackupStatus": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "vm_uuid",
+     "vm_name",
+     "protected",
+     "reason",
+     "policy",
+     "last_success",
+     "last_failure",
+     "last_status",
+     "expected_by",
+     "late",
+     "restore_points",
+     "last_verified",
+     "last_test_restore"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "vm_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "protected": {
+      "type": "boolean"
+     },
+     "reason": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Why not protected: no_plan, plan_disabled or backup_proxy (the proxy itself); may get new values."
+     },
+     "policy": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "The VM's (first enabled) backup plan.",
+      "required": [
+       "policy_id",
+       "name",
+       "kind"
+      ],
+      "properties": {
+       "policy_id": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "null for a plan without a policy (daily at a set time)."
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "kind": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      }
+     },
+     "last_success": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "last_failure": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "last_status": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "expected_by": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "late": {
+      "type": "boolean"
+     },
+     "restore_points": {
+      "type": "integer"
+     },
+     "last_verified": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "last_test_restore": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "required": [
+       "at",
+       "result"
+      ],
+      "properties": {
+       "at": {
+        "$ref": "#/components/schemas/Time"
+       },
+       "result": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "vm_name": "app01",
+     "protected": true,
+     "reason": null,
+     "policy": {
+      "policy_id": 3,
+      "name": "Daily 30 days",
+      "kind": "scheduled"
+     },
+     "last_success": "2026-12-18T02:41:07Z",
+     "last_failure": null,
+     "last_status": "COMPLETE",
+     "expected_by": "2026-12-19T08:00:00Z",
+     "late": false,
+     "restore_points": 30,
+     "last_verified": "2026-12-17T04:12:00Z",
+     "last_test_restore": {
+      "at": "2026-12-01T05:30:00Z",
+      "result": "passed"
+     }
+    }
+   },
+   "BackupRun": {
+    "type": "object",
+    "required": [
+     "run_id",
+     "cluster_id",
+     "vm_uuid",
+     "vm_name",
+     "policy_id",
+     "mode",
+     "point_kind",
+     "status",
+     "message",
+     "started_at",
+     "finished_at",
+     "duration_seconds",
+     "bytes_written"
+    ],
+    "properties": {
+     "run_id": {
+      "type": "integer"
+     },
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "vm_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "policy_id": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "mode": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "point_kind": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "full or incremental."
+     },
+     "status": {
+      "type": "string",
+      "description": "COMPLETE, ERROR or SKIPPED; may get new values."
+     },
+     "message": {
+      "type": "string"
+     },
+     "started_at": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "finished_at": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "duration_seconds": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "bytes_written": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "example": {
+     "run_id": 18234,
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "vm_name": "app01",
+     "policy_id": 3,
+     "mode": "scheduled",
+     "point_kind": "incremental",
+     "status": "COMPLETE",
+     "message": "",
+     "started_at": "2026-12-18T02:30:02Z",
+     "finished_at": "2026-12-18T02:41:07Z",
+     "duration_seconds": 665,
+     "bytes_written": 4831838208
+    }
+   },
+   "VulnSummary": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "vm_uuid",
+     "vm_name",
+     "last_scan",
+     "scan_status",
+     "open",
+     "muted",
+     "acknowledged",
+     "systems",
+     "apps_outdated"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "vm_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "last_scan": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "scan_status": {
+      "type": "string",
+      "description": "ok, never, or the status of the last scan; may get new values."
+     },
+     "open": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "Open findings that are not muted. null when the VM was never matched.",
+      "required": [
+       "known_exploited",
+       "critical",
+       "high",
+       "medium",
+       "low",
+       "unknown"
+      ],
+      "properties": {
+       "known_exploited": {
+        "type": "integer"
+       },
+       "critical": {
+        "type": "integer"
+       },
+       "high": {
+        "type": "integer"
+       },
+       "medium": {
+        "type": "integer"
+       },
+       "low": {
+        "type": "integer"
+       },
+       "unknown": {
+        "type": "integer"
+       }
+      }
+     },
+     "muted": {
+      "type": "integer"
+     },
+     "acknowledged": {
+      "type": "integer"
+     },
+     "systems": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "object",
+       "required": [
+        "os",
+        "end_of_support",
+        "out_of_support",
+        "latest_update"
+       ],
+       "properties": {
+        "os": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "end_of_support": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "out_of_support": {
+         "type": "boolean"
+        },
+        "latest_update": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       }
+      }
+     },
+     "apps_outdated": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "vm_name": "app01",
+     "last_scan": "2026-12-18T03:10:00Z",
+     "scan_status": "ok",
+     "open": {
+      "known_exploited": 0,
+      "critical": 2,
+      "high": 11,
+      "medium": 24,
+      "low": 3,
+      "unknown": 0
+     },
+     "muted": 1,
+     "acknowledged": 4,
+     "systems": [
+      {
+       "os": "Windows Server 2019 Standard",
+       "end_of_support": "2029-01-09",
+       "out_of_support": false,
+       "latest_update": "KB5048661"
+      }
+     ],
+     "apps_outdated": 3
+    }
+   },
+   "Finding": {
+    "type": "object",
+    "required": [
+     "finding_id",
+     "cluster_id",
+     "vm_uuid",
+     "vm_name",
+     "cve",
+     "product",
+     "installed",
+     "fixed_in",
+     "severity",
+     "cvss",
+     "epss",
+     "known_exploited",
+     "exploited_msrc",
+     "title",
+     "fix",
+     "state",
+     "reopened_at",
+     "decision",
+     "first_seen",
+     "last_seen",
+     "fixed_at"
+    ],
+    "properties": {
+     "finding_id": {
+      "type": "string",
+      "description": "cluster_id:vm_uuid:cve:product; stable for the finding."
+     },
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": "string"
+     },
+     "vm_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "cve": {
+      "type": "string"
+     },
+     "product": {
+      "type": "string"
+     },
+     "installed": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "fixed_in": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "severity": {
+      "type": "string",
+      "description": "critical, high, medium, low, negligible or unknown."
+     },
+     "cvss": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "epss": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "known_exploited": {
+      "type": "boolean",
+      "description": "On the CISA known exploited list."
+     },
+     "exploited_msrc": {
+      "type": "boolean",
+      "description": "Microsoft reports it exploited."
+     },
+     "title": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "fix": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "required": [
+       "kb",
+       "fixed_in",
+       "text"
+      ],
+      "properties": {
+       "kb": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "fixed_in": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "text": {
+        "type": "string"
+       }
+      }
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "open",
+       "fixed"
+      ]
+     },
+     "reopened_at": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "decision": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "An active mute or acknowledgement. Never the note or who decided.",
+      "required": [
+       "kind",
+       "reason",
+       "due_date",
+       "expires_at"
+      ],
+      "properties": {
+       "kind": {
+        "type": "string",
+        "description": "mute or ack."
+       },
+       "reason": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "A reason code: vendor, mitigated, accepted, …"
+       },
+       "due_date": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "expires_at": {
+        "$ref": "#/components/schemas/Time"
+       }
+      }
+     },
+     "first_seen": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "last_seen": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "fixed_at": {
+      "$ref": "#/components/schemas/Time"
+     }
+    },
+    "example": {
+     "finding_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10:8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e:CVE-2026-21001:Windows Server 2019",
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "vm_name": "app01",
+     "cve": "CVE-2026-21001",
+     "product": "Windows Server 2019",
+     "installed": "10.0.17763.6532",
+     "fixed_in": "10.0.17763.6659",
+     "severity": "critical",
+     "cvss": 9.8,
+     "epss": 0.41,
+     "known_exploited": true,
+     "exploited_msrc": true,
+     "title": "Windows Kerberos remote code execution",
+     "fix": {
+      "kb": "KB5048661",
+      "fixed_in": "10.0.17763.6659",
+      "text": "Install KB5048661"
+     },
+     "state": "open",
+     "reopened_at": null,
+     "decision": null,
+     "first_seen": "2026-12-11T03:10:00Z",
+     "last_seen": "2026-12-18T03:10:00Z",
+     "fixed_at": null
+    }
+   },
+   "Capacity": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "node_uuid",
+     "resource",
+     "days_until_exhaustion",
+     "exhaustion_date",
+     "current_usage_ratio",
+     "growth_per_day_ratio",
+     "severity",
+     "calculated_at"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "node_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "resource": {
+      "type": "string",
+      "description": "cpu, ram, storage_capacity, storage_latency or network."
+     },
+     "days_until_exhaustion": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "exhaustion_date": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "current_usage_ratio": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "growth_per_day_ratio": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "severity": {
+      "type": "string",
+      "description": "critical, warning or info."
+     },
+     "calculated_at": {
+      "$ref": "#/components/schemas/Time"
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "node_uuid": null,
+     "resource": "storage_capacity",
+     "days_until_exhaustion": 74,
+     "exhaustion_date": "2027-03-02T00:00:00Z",
+     "current_usage_ratio": 0.71,
+     "growth_per_day_ratio": 0.0039,
+     "severity": "warning",
+     "calculated_at": "2026-12-18T04:00:00Z"
+    }
+   },
+   "Replication": {
+    "type": "object",
+    "required": [
+     "cluster_id",
+     "vm_uuid",
+     "vm_name",
+     "replication_uuid",
+     "enabled",
+     "label",
+     "target_vm_uuid",
+     "target_cluster_id",
+     "in_progress",
+     "percent_complete",
+     "blocks_remaining",
+     "last_replicated",
+     "last_movement",
+     "stalled"
+    ],
+    "properties": {
+     "cluster_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "vm_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "vm_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "replication_uuid": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "label": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "target_vm_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "target_cluster_id": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Only when the target cluster is also in HCM and within the client's place."
+     },
+     "in_progress": {
+      "type": "boolean"
+     },
+     "percent_complete": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "blocks_remaining": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "last_replicated": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "last_movement": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "stalled": {
+      "type": "boolean"
+     }
+    },
+    "example": {
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "vm_name": "app01",
+     "replication_uuid": "0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a",
+     "enabled": true,
+     "label": "DR Rotterdam",
+     "target_vm_uuid": "5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d",
+     "target_cluster_id": null,
+     "in_progress": false,
+     "percent_complete": 100,
+     "blocks_remaining": 0,
+     "last_replicated": "2026-12-18T09:00:12Z",
+     "last_movement": "2026-12-18T09:00:12Z",
+     "stalled": false
+    }
+   },
+   "Event": {
+    "type": "object",
+    "required": [
+     "event_id",
+     "time",
+     "type",
+     "state",
+     "severity",
+     "dedup_key",
+     "cluster_id",
+     "folder_id",
+     "vm_uuid",
+     "node_uuid",
+     "title",
+     "detail",
+     "link",
+     "data"
+    ],
+    "properties": {
+     "event_id": {
+      "type": "string"
+     },
+     "time": {
+      "$ref": "#/components/schemas/Time"
+     },
+     "type": {
+      "type": "string",
+      "description": "cluster.unreachable, cluster.node_offline, cluster.condition, backup.failed, backup.late,\nbackup.verify_failed, backup.test_restore_failed, vuln.kev_found, vuln.critical_open, vuln.high_open,\nvuln.mitigation_failed, vuln.out_of_support, replication.stalled, capacity.exhaustion,\naccess.login_failures, access.changed. May get new values.\n"
+     },
+     "state": {
+      "type": "string",
+      "description": "open, resolved, or none for something that happened once.",
+      "enum": [
+       "open",
+       "resolved",
+       "none"
+      ]
+     },
+     "severity": {
+      "type": "string",
+      "description": "critical, warning, notice or info; may get new values."
+     },
+     "dedup_key": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The same from open to resolved; use it as the ticket key."
+     },
+     "cluster_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "folder_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "vm_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "node_uuid": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "title": {
+      "type": "string"
+     },
+     "detail": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "link": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Into HCM; null when HCM has no address in links set."
+     },
+     "data": {
+      "type": "object",
+      "description": "Details per type."
+     }
+    },
+    "example": {
+     "event_id": "evt_0000000000004b21",
+     "time": "2026-12-18T02:41:07Z",
+     "type": "backup.failed",
+     "state": "open",
+     "severity": "critical",
+     "dedup_key": "backup:2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10:8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "cluster_id": "2f6a1d0e-8b8c-4a54-9a3e-0d1c5b7e9f10",
+     "folder_id": "9c0b6a7e-3f1d-4c2a-8e55-1b2c3d4e5f60",
+     "vm_uuid": "8e2b4c6d-1a3f-4b5c-9d7e-0f1a2b3c4d5e",
+     "node_uuid": null,
+     "title": "Backup of app01 failed",
+     "detail": "the snapshot could not be exported",
+     "link": "https://hcm.example.com/",
+     "data": {
+      "run_id": 18234,
+      "policy_id": 3,
+      "message": "the snapshot could not be exported"
+     }
+    }
+   },
+   "EventPage": {
+    "type": "object",
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "properties": {
+     "items": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Event"
+      }
+     },
+     "next_cursor": {
+      "type": "string",
+      "description": "Always set; pass it back as since."
+     },
+     "gap": {
+      "type": "boolean",
+      "description": "Only present, and true, when events between the cursor and the oldest kept one are gone."
+     }
+    }
+   }
+  }
+ }
+}
