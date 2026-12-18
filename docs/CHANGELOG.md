@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.2]
+
+### Fixed
+- **`/public-api/v1/metrics` and `/vulnerabilities/summary` still took 15-25 seconds on an installation with many
+  vulnerability findings.** The check whether a finding is muted could not use an index and read every decision
+  for each open finding, and in the summary PostgreSQL repeated that check for each of its eight counts. A new index
+  (migration 068) and a materialized step make the summary 76 s -> 2 s on 317,000 open findings.
+- The same index speeds up the dashboard's **Vulnerabilities** page counts (15 s -> 1.5 s on that data) and the
+  event pass's vulnerability check (5 s -> 1.8 s).
+
+### Security
+- Dependencies checked again (OSV): nothing found. No dependency changed.
+
 ## [1.13.1]
 
 ### Fixed
