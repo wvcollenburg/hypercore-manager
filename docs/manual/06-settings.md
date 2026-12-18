@@ -64,6 +64,9 @@ Who may do what, and where. The tabs:
   nearest the VM also get a mail with a link straight to the request. A console has one outside
   person at a time: giving access to a new one revokes the previous one, after a warning.
 - **Audit**: every change to access, and every guest console event.
+- **API clients**: the public API's switch, its clients (tokens for monitoring, SIEM, ticketing and CMDB
+  tools) and its push targets (webhooks and syslog). Needs *Manage API clients and push targets (outside tools)* at that place; the
+  built-in **API reader** role is what a client usually gets. See [Integrations](10-integrations.md).
 
 You only see, and only hand out, what lies within your own reach: nobody gives away rights they do
 not hold, and nobody changes their own access. Two-factor authentication is set up by each user

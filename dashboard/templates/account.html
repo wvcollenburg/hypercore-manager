@@ -50,6 +50,15 @@
       <div class="card-sub">{{ t.email_sub }}</div>
       <form method="post" action="/account/email/{{ token }}"><button type="submit">{{ t.confirm }}</button></form>
 
+    {% elif state == 'api_contact' %}
+      <div class="card-title">{{ t.api_title }}</div>
+      <div class="card-sub">{{ t.api_sub }}</div>
+      <form method="post" action="/api-contact/{{ token }}"><button type="submit">{{ t.confirm }}</button></form>
+
+    {% elif state == 'api_contact_done' %}
+      <div class="card-title">{{ t.api_title }}</div>
+      <div class="card-sub">{{ t.api_done }}</div>
+
     {% elif state in ('reset_done', 'email_done', 'email_taken') %}
       <div class="card-title">{{ t.email_title if state != 'reset_done' else t.reset_title }}</div>
       <div class="card-sub">{{ t[state] }}</div>

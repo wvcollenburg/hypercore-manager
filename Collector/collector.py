@@ -293,6 +293,43 @@ def condition_points(cid, conditions, state=None, now=None):
     return points
 
 
+REPL_STALL_SECONDS = 3600       # replication with data waiting that did not move for an hour: stalled
+_REPL_STATE: dict = {}          # (cluster, replication uuid) -> what the last poll saw; lost on a restart (fine)
+
+
+def _snap(ref, snap_ts: dict):
+    """(uuid, timestamp) of a progress snapshot: the spec embeds the VirDomainSnapshot, a uuid is taken too."""
+    if isinstance(ref, dict):
+        return ref.get('uuid'), ref.get('timestamp') or snap_ts.get(ref.get('uuid'))
+    return ref, snap_ts.get(ref) if ref else None
+
+
+def replication_movement(state: dict, key, progress: dict, snap_ts: dict, now: int):
+    """(last replicated snapshot time, last movement, stalled) of one replication (public API 3.15).
+
+    The progress names the snapshot being sent (snapshotTo) and the one before it (snapshotFrom). Complete
+    (everything sent): snapshotTo is the newest replicated snapshot, else snapshotFrom is. It moves when a newer
+    snapshot is being sent or more blocks went out since the last poll; with nothing waiting it counts as moving
+    (an idle VM may get no new replication snapshot, which is no problem). Progress HyperCore marks as not to be
+    trusted (valid 0) is no evidence either way: it never makes a stall. Stalled: data waiting, an hour still."""
+    diff = int(progress.get('blockCountDiff') or 0)
+    sent = int(progress.get('blockCountSent') or 0)
+    to, to_ts = _snap(progress.get('snapshotTo'), snap_ts)
+    frm, frm_ts = _snap(progress.get('snapshotFrom'), snap_ts)
+    trusted = progress.get('valid') not in (0, False)
+    in_sync = diff == 0 or sent >= diff
+    prev = state.get(key)
+    if not trusted:
+        last = prev['last'] if prev else None
+        moved = True
+    else:
+        last = to_ts if in_sync else frm_ts
+        moved = prev is None or in_sync or to != prev['to'] or sent > prev['sent']
+    moved_at = now if moved else prev['moved']
+    state[key] = {'to': to, 'sent': sent, 'moved': moved_at, 'last': last}
+    return (last or None), moved_at, now - moved_at >= REPL_STALL_SECONDS
+
+
 def collect_slow(cid, hc, node_info_map, cond_state=None):
     """Collects low-frequency data: snapshots, replication, cluster info, conditions."""
     points = []
@@ -316,6 +353,7 @@ def collect_slow(cid, hc, node_info_map, cond_state=None):
     # =========================================================================
     snapshots = fetch_safe(hc, "/VirDomainSnapshot")
     snap_by_vm = {}
+    snap_ts = {sn.get('uuid'): sn.get('timestamp') or 0 for sn in snapshots if isinstance(sn, dict)}
     for snap in snapshots:
         dom_uuid = snap.get('domainUUID', 'unknown')
         if dom_uuid not in snap_by_vm:
@@ -338,16 +376,29 @@ def collect_slow(cid, hc, node_info_map, cond_state=None):
     # replication — progress tracking
     # =========================================================================
     replications = fetch_safe(hc, "/VirDomainReplication")
+    remote = {}
+    if replications:
+        for conn in fetch_safe(hc, "/RemoteClusterConnection"):
+            if isinstance(conn, dict):
+                remote[conn.get('uuid')] = (conn.get('remoteClusterInfo') or {}).get('uuid') or ''
+    now = int(time.time())
     for rep in replications:
-        progress = rep.get('progress', {})
+        progress = rep.get('progress') or {}
+        key = (cid, rep.get('uuid', 'unknown'))
+        last, moved, stalled = replication_movement(_REPL_STATE, key, progress, snap_ts, now)
         p = Point("replication_metrics").tag("cluster_id", cid) \
             .tag("replication_uuid", rep.get('uuid', 'unknown')) \
             .tag("source_vm_uuid", rep.get('sourceDomainUUID', 'unknown')) \
             .tag("enabled", str(rep.get('enable', False)).lower()) \
+            .tag("target_vm_uuid", rep.get('targetDomainUUID') or '') \
+            .tag("target_cluster_uuid", remote.get(rep.get('connectionUUID'), '')) \
             .field("label", rep.get('label', '')) \
             .field("percent_complete", int(progress.get('percentComplete', 0))) \
             .field("block_count_diff", int(progress.get('blockCountDiff', 0))) \
-            .field("block_count_sent", int(progress.get('blockCountSent', 0)))
+            .field("block_count_sent", int(progress.get('blockCountSent', 0))) \
+            .field("last_replicated", int(last or 0)) \
+            .field("last_movement", int(moved)) \
+            .field("stalled", bool(stalled and rep.get('enable', False)))
         points.append(p)
 
     # =========================================================================

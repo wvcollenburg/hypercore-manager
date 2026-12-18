@@ -289,6 +289,49 @@ def access_for(user_id: str | None, superuser: bool = False) -> rbac.Access:
 def audit(cur, actor: str | None, action: str, target: str, node_id: str | None = None, detail: dict | None = None) -> None:
     cur.execute('INSERT INTO config.access_audit (actor, action, target, node_id, detail) VALUES (%s, %s, %s, %s, %s)',
                 (actor, action, target, node_id, json.dumps(detail) if detail else None))
+    _access_event(cur, action, node_id)
+
+
+# Audit actions that change who may do what. Only these become access.changed events; sign-ins, mail, media,
+# guest console sessions and the like stay in the audit log (failed sign-ins have access.login_failures).
+ACCESS_EVENT_ACTIONS = frozenset({
+    'role.create', 'role.update', 'role.delete',
+    'assignment.add', 'assignment.remove',
+    'group.create', 'group.update', 'group.delete', 'group.member_add', 'group.member_remove',
+    'user.create', 'user.delete', 'user.enable', 'user.disable', 'user.otp_reset', 'user.password_reset',
+    'invitation.send', 'invitation.withdraw',
+    'guest.grant', 'guest.approve', 'guest.revoke',
+    'api.enable', 'api.disable',
+    'api_client.create', 'api_client.update', 'api_client.reissue', 'api_client.revoke', 'api_client.delete',
+    'api_client.rate_approve',
+    'push_target.create', 'push_target.update', 'push_target.secret', 'push_target.delete',
+})
+
+
+def _access_event(cur, action: str, node_id: str | None) -> None:
+    """An access.changed event for the public API (spec 3.13), in the audit's own transaction so it is there
+    exactly when the change is. Only the action code and the place: never the actor (spec 10.6) and never the
+    audit's target text, which often is a person's address or whatever was typed at the login. Only while the
+    API is on; a savepoint keeps a failure (before migration 067) from undoing the change itself."""
+    if action not in ACCESS_EVENT_ACTIONS:
+        return
+    try:
+        import api_clients_db
+        if not api_clients_db.api_enabled():
+            return
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        cur.execute('SAVEPOINT access_event')
+        cur.execute('''INSERT INTO events.log (type, state, severity, title, data)
+                       VALUES ('access.changed', 'none', 'info', %s, %s)''',
+                    (f'Access changed: {action}', json.dumps({'action': action, 'node_id': node_id})))
+        cur.execute('RELEASE SAVEPOINT access_event')
+    except Exception:  # noqa: BLE001
+        try:
+            cur.execute('ROLLBACK TO SAVEPOINT access_event')
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def audit_rows(node_ids: set | None, limit: int = 300, before_id: int | None = None) -> list[dict]:
@@ -448,7 +491,7 @@ def roles() -> list[dict]:
                                   r.permissions, r.copied_from, r.created_by, r.updated_at,
                                   (SELECT COUNT(*) FROM config.assignments a WHERE a.role_id = r.role_id) AS in_use
                              FROM config.roles r
-                            ORDER BY r.builtin_key IS NULL, array_position(ARRAY['admin','engineer','app_manager','backup_manager','viewer'], r.builtin_key),
+                            ORDER BY r.builtin_key IS NULL, array_position(ARRAY['admin','engineer','app_manager','backup_manager','viewer','api_reader'], r.builtin_key),
                                      lower(r.name)''')
             out = []
             for r in cur.fetchall():
@@ -1033,6 +1076,22 @@ def remove_access_in_reach(acc: rbac.Access, user_id: str, actor: str) -> int:
             set_group_member(gid, user_id, False, actor)
             n += 1
     return n
+
+
+def visible_roles(acc: rbac.Access, vis: set | None) -> list[dict]:
+    """The roles a reader may see: those defined at or above their nodes. `vis` is the set of nodes they see
+    whole (None for everything); a role defined above them is shown without where or by whom."""
+    nodes = acc.visible_nodes() | acc.nodes_above()
+    out = []
+    for r in roles():
+        if not (r['node_id'] is None or r['node_id'] in nodes or acc.superuser):
+            continue
+        if vis is not None and r['node_id'] not in vis:
+            # defined above the reader (an MSP's or the installation's role): usable, but where it is defined,
+            # who made it, what it was copied from and how widely it is used are not theirs to know
+            r = dict(r, node_id=None, created_by=None, copied_from=None, in_use=None, defined_above=True)
+        out.append(r)
+    return out
 
 
 def hide_names(rows: list, fields, names: set | None) -> list:

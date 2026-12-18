@@ -87,6 +87,12 @@ def _request_is_https() -> bool:
 
 
 class _SessionInterface(SecureCookieSessionInterface):
+    def open_session(self, app, request):
+        # the public API never uses the browser login: no cookie is read on its paths, and none is ever set
+        if request.path.startswith('/public-api/'):
+            return self.make_null_session(app)
+        return super().open_session(app, request)
+
     def get_cookie_secure(self, app):              # called while the response of a request is made
         if app.config.get('SESSION_COOKIE_SECURE'):
             return True
@@ -2738,11 +2744,26 @@ def cluster_alerts():
     visible = [c.cluster_id for c in _visible_clusters()]
     wanted = request.args.get('cluster')
     cids = [c for c in visible if c == wanted] if wanted else visible
+    out = _alert_items(cids)
+    if any(it.get('muted_by') for v in out.values() for it in v['items']):
+        # who muted it: not named to a reader below that person (an MSP's staff stay unnamed to a customer)
+        names = access_db.nameable_usernames(_access(), session.get('username'))
+        if names is not None:
+            for v in out.values():
+                access_db.hide_names(v['items'], ('muted_by',), names)
+    return jsonify({'clusters': out})
+
+
+def _alert_items(cids: list[str]) -> dict:
+    """{cluster: {items, counts}}: HyperCore conditions, backup notices and open consoles, each with its mute;
+    counts leave the muted ones out. Shared by the badges and the public API (which drops muted_by)."""
+    conditions_ok = True
     try:
         conditions = _active_conditions(cids)
     except Exception as e:  # noqa: BLE001 — InfluxDB down: show the rest
         app.logger.warning('cluster alerts: conditions unavailable: %s', e)
         conditions = {c: [] for c in cids}
+        conditions_ok = False
     consoles_open = _console_flags(cids)
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(cids)))) as pool:
         notices = dict(zip(cids, pool.map(_backup_notices, cids)))
@@ -2758,14 +2779,9 @@ def cluster_alerts():
             if not m:
                 counts[it['severity']] += 1
         items.sort(key=lambda i: (ALERT_LEVELS.index(i['severity']), i.get('since') or '', i['key']))
-        out[cid] = {'items': items, 'counts': counts}
-    if mutes:
-        # who muted it: not named to a reader below that person (an MSP's staff stay unnamed to a customer)
-        names = access_db.nameable_usernames(_access(), session.get('username'))
-        if names is not None:
-            for v in out.values():
-                access_db.hide_names(v['items'], ('muted_by',), names)
-    return jsonify({'clusters': out})
+        # conditions_ok False: InfluxDB did not answer, so an absent condition is not a solved one (the event pass)
+        out[cid] = {'items': items, 'counts': counts, 'conditions_ok': conditions_ok}
+    return out
 
 
 @app.route('/api/cluster-alerts/mute', methods=['POST'])
@@ -4530,6 +4546,62 @@ def index():
     return send_from_directory('static', 'index.html')
 
 
+# ── helpers for the public API (public_api.py) ──────────────────────────────────────────────────────
+def _influx_records(flux: str) -> list:
+    """(time, values) of every record of a Flux query (values: the tags plus _field and _value)."""
+    client = get_influx_client(timeout=15000)
+    try:
+        return [(rec.get_time(), rec.values) for table in client.query_api().query(org=INFLUX_ORG, query=flux)
+                for rec in table.records]
+    finally:
+        client.close()
+
+
+def _backup_json(method: str, path: str, body=None, timeout: float = 20):
+    """(status, parsed JSON) from the backup service; (0, None) when it cannot be reached."""
+    url, token = _backup_env()
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {'Content-Type': 'application/json'} if data is not None else {}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    rq = urllib.request.Request(f'{url}/api/v1/{path}', data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(rq, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode() or 'null')
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode() or 'null')
+        except ValueError:
+            return e.code, None
+    except Exception:  # noqa: BLE001 — not running, or timed out
+        return 0, None
+
+
+def _mail_link_base():
+    import mailer
+    return mailer.link_base()
+
+
+_modules_cache = {'at': 0.0, 'v': {}}
+
+
+def _module_flags() -> dict:
+    """Which optional parts answer (the public API's /status), cached a minute."""
+    if time.time() - _modules_cache['at'] < 60:
+        return _modules_cache['v']
+    st, _ = _backup_json('GET', 'status', timeout=4)
+    sent = False
+    try:
+        rq = urllib.request.Request(f"{os.getenv('SENTINEL_HEALTH_URL', 'http://sentinel:8080')}/health")
+        with urllib.request.urlopen(rq, timeout=4) as resp:
+            sent = resp.status == 200
+    except Exception:  # noqa: BLE001
+        sent = False
+    v = {'backup': st == 200, 'vulnerabilities': st == 200, 'foresight': sent}
+    _modules_cache.update(at=time.time(), v=v)
+    return v
+
+
 import access_api  # noqa: E402 — needs requires() and the helpers above
 _access_helpers = access_api.register(app, requires, _access, _enabled_clusters, _vm_index_rows)
 import mail_api  # noqa: E402
@@ -4548,6 +4620,20 @@ _media_narrow, _media_check = media_api.register(app, requires, SimpleNamespace(
     access=lambda: _access(), cluster_id=lambda: _cluster_id(), backup_env=lambda: _backup_env(), pg=lambda: _pg(),
     write_cluster_problem=lambda perm, need: _write_cluster_problem(perm, need),
     audit=lambda *a, **k: _audit(*a, **k)))
+import api_clients_api  # noqa: E402
+api_clients_api.register(app, requires, public, _access_helpers)
+import public_api  # noqa: E402
+_public_helpers = SimpleNamespace(
+    enabled_clusters=lambda: _enabled_clusters(), client_ip=lambda: _client_ip(), pg=lambda: _pg(),
+    influx=lambda flux: _influx_records(flux), influx_bucket=INFLUX_BUCKET, vm_index_rows=lambda cid: _vm_index_rows(cid),
+    alert_items=lambda cids: _alert_items(cids), backup_call=lambda m, p, b=None: _backup_json(m, p, b),
+    link_base=lambda: _mail_link_base(), hcm_version=lambda: _image_version() or _read_version_file(), modules=lambda: _module_flags(),
+    storage=lambda cid: _cluster_stats_all().get(cid) or {})
+_public = public_api.register(app, public, _public_helpers)
+import api_lifecycle  # noqa: E402
+api_lifecycle.start(_public_helpers, _public)
+import push  # noqa: E402
+push.start(_public_helpers)
 
 
 # =============================================================================

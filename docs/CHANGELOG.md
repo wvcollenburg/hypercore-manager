@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.0]
+
+### Added
+- **Public REST API** at `/public-api/v1`, for monitoring, SIEM, ticketing and CMDB tools: clusters, nodes, VMs (with
+  NICs, VLANs and IPv4 addresses), VM metrics history, alerts, backup status and runs, vulnerabilities (per VM and per
+  finding), Foresight's capacity forecasts, replication and an event stream. Read only, and off until an
+  administrator switches it on (Settings → Access → API clients). See the new manual chapter
+  [Integrations](manual/10-integrations.md).
+- **API clients with their own tokens.** Each client is placed in the tree (installation, MSP, customer, folder or
+  cluster) and sees only what lies below it; anything else answers 404. The token is shown once and kept as a hash.
+  A contact address (confirmed by mail) gets warnings: 14 days unused, 90 days unused (disabled), expiry coming.
+  Lifetimes over two years are marked as outside good practice. Optional source address allowlist and per-call log.
+  600 calls a minute; regular use above 450 is flagged and can be approved. New built-in role **API reader** and
+  permission *Manage API clients and push targets*.
+- **API documentation** (Swagger UI 5.36.0, served by HCM itself at `/api-docs`) and an OpenAPI 3.1 specification at
+  `/public-api/v1/openapi.json`. A contract test keeps the code and the specification the same.
+- **Event stream** (`GET /public-api/v1/events`): backup failed or late, verification and test restore failed,
+  known-exploited and critical vulnerabilities, unsupported operating systems, failed mitigations, cluster
+  unreachable, node offline, HyperCore conditions, stalled replication, capacity exhaustion, failed sign-ins and
+  access changes. One problem keeps one `dedup_key` from open to resolved, for ticketing.
+- **Push targets:** webhooks (signed with HMAC-SHA256, with retries and a delivery log) and syslog (RFC 5424 over TCP
+  or TLS, the event as JSON or CEF), with the same place and event filters as API clients.
+- **Prometheus metrics** at `/public-api/v1/metrics`.
+- The collector now records when replication last moved and the newest replicated snapshot, and the VM's target
+  VM and cluster.
+
+### Changed
+- Wrong API tokens are limited per address on their own, and never count against signing in to the dashboard.
+
+### Deprecated
+- `SENTINEL_WEBHOOK_URL` (Foresight's webhook in `.env`). It still works; a push target with the *Capacity* group
+  replaces it and also reports when a forecast goes away. A later release removes it.
+
+### Security
+- The new API code had a separate security review before release. Its outcome is in this release:
+  `access.changed` events carry only the action code and the place, never a name or address; a
+  request without a token does not count towards the wrong-token limit, and a valid token is never
+  blocked by it; `target_cluster_id` names a replication target only when it lies within the
+  client's place; push targets never send to HCM itself or to link-local addresses, only
+  installation-wide targets may use private addresses, and redirects are not followed; the API
+  clients tab shows only the roles and names its reader may see; user names in share addresses are
+  removed from verification and test-restore details.
+- Dependencies checked (OSV): 73 Python pins, Swagger UI 5.36.0 (new, checksum pinned in the Dockerfile),
+  Chart.js 4.4.1 with its date adapter and noVNC 1.5.0: nothing found. No Python pin changed.
+- Grype on the dashboard image, rebuilt on a freshly pulled base: the same 11 fixable high findings as in 1.12.0,
+  all in docker compose and buildx (Go 1.27.4, `x/net`, `moby/go-archive`); nothing new from Swagger UI.
+
 ## [1.12.0]
 
 ### Added

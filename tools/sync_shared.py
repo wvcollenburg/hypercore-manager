@@ -25,6 +25,7 @@ TARGETS = {
     'config_db.py':        ['Collector', 'Balancer', 'dashboard'],
     'hypercore_tasks.py':  ['Collector', 'Balancer', 'dashboard'],
     'hypercore_session.py': ['Collector', 'Balancer', 'sentinel', 'backup', 'console'],
+    'hcm_events.py':       ['dashboard'],
 }
 
 

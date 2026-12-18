@@ -41,7 +41,8 @@ listed; replies are allowed by the firewall's connection tracking.
 | Backup share | TCP 445 | SMB | **Test connection** on a target, creating the folder's directory, the copy list in **Import**, and pruning. |
 | Backup share | NFS | NFS | Only for NFS targets with a prune path: the host mounts the share for pruning. Uses the same ports as the host's own NFS mount. |
 | Mail server | TCP 587, 465 or 25 (Settings → Mail) | SMTP with STARTTLS, TLS or none | Invitations, password resets, console requests, verification alerts and cluster alerts. |
-| Webhook receiver | As configured | HTTPS | Only if `SENTINEL_WEBHOOK_URL` is set: Foresight alerts. |
+| Webhook receivers | As configured | HTTPS (or HTTP) | Only for push targets of the public API (Settings → Access → API clients, [Integrations](10-integrations.md#push-webhooks-and-syslog)), and the deprecated `SENTINEL_WEBHOOK_URL`: events as they happen. |
+| Syslog servers | As configured, usually TCP 6514 (TLS) or 514 | Syslog over TCP | Only for syslog push targets of the public API: events as they happen. |
 | `cloud-images.ubuntu.com` or your mirror | TCP 443 | HTTPS | Only when deploying a proxy from the dashboard, once per cluster: the Ubuntu cloud image is downloaded and uploaded to the cluster. The image URL in the deploy dialog can point at a local mirror. |
 | `github.com` | TCP 443 (HTTPS remote) or 22 (SSH remote) | git | The update check and updates (Settings → update). |
 | Docker Hub, PyPI, Debian mirrors, `github.com`, `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `fonts.googleapis.com`, `fonts.gstatic.com` | TCP 443 (Debian mirrors may use 80) | HTTPS | Only while installing or updating, when the images are built. Once the images are built, the dashboard pages load nothing from the internet. |
@@ -53,6 +54,7 @@ listed; replies are allowed by the firewall's connection tracking.
 | From | Port | What for |
 |---|---|---|
 | Users' browsers | TCP 443 on your reverse proxy (or 5000 directly) | The dashboard, including the VM console websocket on `/console/ws` and the manual on `/manual`. |
+| Monitoring, SIEM and CMDB tools | TCP 443 on your reverse proxy (or 5000 directly) | Only when the public API is switched on: calls to `/public-api/v1` with a token ([Integrations](10-integrations.md)). Publish only `/public-api/` to the networks those tools are in; the dashboard itself does not need to be reachable from there. |
 | Guests' browsers | TCP 443 on your reverse proxy | Only if you use the guest console. Publish only `/guest/` to the outside; see [Installing and updating → Publishing only the guest console](08-installing-and-updating.md#publishing-only-the-guest-console). |
 
 Nothing else needs to reach the host. The stack also publishes ports 8081 (Foresight API), 8082

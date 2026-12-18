@@ -39,6 +39,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     pip install --no-cache-dir setuptools==84.2.1 && \
     git config --global --add safe.directory /repo
 
+ARG SWAGGER_UI=5.36.0 SHA_SWAGGER_UI=685a2b38b5d6eab2dbc096a8596db11cc7409cdb671d2e3bec8f9b017d0d566b
 # External assets for offline/dark-site support. Before the application files, so the layer is cached
 # from one release to the next; -f so a CDN error page fails the build instead of shipping as chart.js.
 RUN mkdir -p static/vendor && \
@@ -56,7 +57,14 @@ RUN mkdir -p static/vendor && \
     curl -fsSL "https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz" | tar -xz -C /tmp && \
     mkdir -p static/vendor/novnc && \
     cp -r /tmp/noVNC-1.5.0/core /tmp/noVNC-1.5.0/vendor /tmp/noVNC-1.5.0/LICENSE.txt static/vendor/novnc/ && \
-    rm -rf /tmp/noVNC-1.5.0
+    rm -rf /tmp/noVNC-1.5.0 && \
+    # Swagger UI for the public API's documentation page (/api/docs), Apache-2.0: the npm release, checked
+    curl -fsSL "https://registry.npmjs.org/swagger-ui-dist/-/swagger-ui-dist-${SWAGGER_UI}.tgz" -o /tmp/swagger-ui.tgz && \
+    echo "${SHA_SWAGGER_UI}  /tmp/swagger-ui.tgz" | sha256sum -c - && \
+    mkdir -p static/vendor/swagger-ui && \
+    tar -xzf /tmp/swagger-ui.tgz -C static/vendor/swagger-ui --strip-components=1 \
+        package/swagger-ui-bundle.js package/swagger-ui.css package/LICENSE package/NOTICE && \
+    rm -f /tmp/swagger-ui.tgz
 
 COPY dashboard/requirements.txt dashboard/constraints.txt ./
 # constraints.txt: every transitive package at the version this release was tested with
@@ -93,6 +101,17 @@ COPY dashboard/mail_api.py .
 COPY dashboard/invite_api.py .
 COPY dashboard/account_api.py .
 COPY dashboard/login_texts.py .
+COPY dashboard/api_tokens.py .
+COPY dashboard/api_clients_db.py .
+COPY dashboard/api_clients_api.py .
+COPY dashboard/api_lifecycle.py .
+COPY dashboard/public_api.py .
+COPY dashboard/public_data.py .
+COPY dashboard/hcm_events.py .
+COPY dashboard/event_sources.py .
+COPY dashboard/push.py .
+COPY dashboard/push_format.py .
+COPY dashboard/openapi/ openapi/
 COPY dashboard/reports/ reports/
 COPY dashboard/static/ static/
 COPY dashboard/templates/ templates/

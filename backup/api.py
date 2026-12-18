@@ -694,6 +694,69 @@ def mute_notice():
     return jsonify({'ok': True})
 
 
+@app.post('/api/v1/protection')
+@_require_token
+def protection_rows():
+    """Per VM: protected, last success/failure, late (plans/SPEC-public-api-v1.md 3.8), for the public API.
+    Body: {vms: [{cluster_id, vm_uuid, vm_name}]} — the VMs the caller knows exist and may see (no HyperCore
+    call here: the dashboard has the inventory from the collector)."""
+    import protection
+    b = request.get_json(silent=True) or {}
+    vms = {}
+    for v in b.get('vms') or []:
+        cid, uuid = str(v.get('cluster_id') or ''), str(v.get('vm_uuid') or '')
+        if cluster_registry.is_uuid(cid) and uuid:
+            vms[(cid, uuid)] = v.get('vm_name') or ''
+    cids = sorted({c for c, _ in vms})
+    if not cids:
+        return jsonify({'vms': []})
+    rows = protection.vm_rows(db, cids, vms)
+    for r in rows:
+        for k in ('last_success', 'last_failure', 'expected_by', 'last_verified'):
+            r[k] = _iso(r[k])
+        if r.get('last_test_restore'):
+            r['last_test_restore'] = dict(r['last_test_restore'], at=_iso(r['last_test_restore']['at']))
+    return jsonify({'vms': rows})
+
+
+def _iso(v):
+    return v.isoformat() if v is not None and hasattr(v, 'isoformat') else v
+
+
+@app.post('/api/v1/public/vuln-summary')
+@_require_token
+def public_vuln_summary():
+    """Per VM open findings by severity (muted ones left out), decisions counted, operating systems (public API)."""
+    import public_feed
+    b = request.get_json(silent=True) or {}
+    cids = [c for c in (b.get('clusters') or []) if cluster_registry.is_uuid(str(c))]
+    vm = b.get('vm_uuid')
+    if vm is not None and not re.fullmatch(r'[0-9A-Za-z-]{1,64}', str(vm)):
+        return _err('vm_uuid is not a VM id')
+    return jsonify({'vms': public_feed.summary(cids, vm)})
+
+
+@app.post('/api/v1/public/findings')
+@_require_token
+def public_findings():
+    """Findings in change order after a cursor (public API 3.11)."""
+    import public_feed
+    b = request.get_json(silent=True) or {}
+    cids = [c for c in (b.get('clusters') or []) if cluster_registry.is_uuid(str(c))]
+    try:
+        after = int(b['after']) if b.get('after') is not None else None
+        limit = max(1, min(int(b.get('limit') or 500), 1000))
+        guard = max(0, min(int(b.get('guard_seconds') or 5), 60))
+    except (TypeError, ValueError):
+        return _err('after, limit and guard_seconds are whole numbers')
+    sev = [x for x in (b.get('severity') or []) if x in public_feed.SEVERITIES]
+    states = [x for x in (b.get('state') or ['open']) if x in ('open', 'fixed')] or ['open']
+    vms = [str(v) for v in (b.get('vms') or []) if re.fullmatch(r'[0-9A-Za-z-]{1,64}', str(v))]
+    rows, last = public_feed.findings(cids, vms=vms, severity=sev, kev=b.get('kev'), states=states, after=after,
+                                      limit=limit, guard_seconds=guard)
+    return jsonify({'findings': rows, 'last_seq': last})
+
+
 @app.get('/api/v1/vms')
 @_require_token
 def vms():
