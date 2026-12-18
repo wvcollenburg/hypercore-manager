@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.11.2]
 
 ### Added
 - **Overview of all clusters.** A new home page shows every cluster you can see, grouped by MSP, customer and
@@ -26,6 +26,13 @@ All notable changes to this project are documented here. The format follows
   above the folders were squeezed to nothing and could not be read.
 - A cluster without a colour of its own now has the same dot colour in the cluster list as on the switcher button
   and in the breadcrumb.
+
+### Security
+- Dependencies checked again (OSV): every Python pin, Chart.js 4.4.1 with its date adapter and noVNC 1.5.0,
+  nothing found. No pin changed.
+- Grype on the dashboard image, rebuilt on a freshly pulled base: no fixable critical findings. The 11 fixable high
+  findings are all in docker compose 5.8.1 and buildx 0.39.1 (the Go 1.27.4 advisories listed under 1.10.0, plus
+  GHSA-hfg8-hc9c-6c3h in buildx's `moby/go-archive`). Both are still the newest releases.
 
 ## [1.11.1]
 
