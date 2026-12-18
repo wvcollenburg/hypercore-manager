@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Overview of all clusters.** A new home page shows every cluster you can see, grouped by MSP, customer and
+  folder, with the same facts as the cluster list: alert badges, when it was last seen, dry run or live, and
+  health score. Small customers and folders sit side by side, so a handful of clusters fits on one screen.
+  Every user sees the folders here, including users whose cluster list shows their clusters
+  without folders. Each card also shows the cluster's storage use as a gauge and its running VMs (▶ running/all),
+  from the figures HyperCore Manager already collects, so it never contacts the clusters. Users who see only some
+  of a cluster's VMs don't get these cluster-wide figures. It has its own search, and a click on a cluster
+  opens it. HyperCore Manager now opens on this
+  page; with only one visible cluster it opens that cluster, as before. Click the wordmark, or **Overview** at the
+  top of the cluster list, to come back to it.
+- **Fold away an MSP, customer or folder.** Click its header, on the overview or in the cluster list, to
+  collapse it. Your browser remembers this for each place on its own; a search shows everything again.
+
+### Fixed
+- **Clicking a folder in the cluster list closed the list** instead of collapsing the folder.
+- **MSP / customer headers in the cluster list.** When the list was longer than the dropdown, the headers
+  above the folders were squeezed to nothing and could not be read.
+- A cluster without a colour of its own now has the same dot colour in the cluster list as on the switcher button
+  and in the breadcrumb.
+
 ## [1.11.1]
 
 ### Changed

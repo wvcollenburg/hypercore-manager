@@ -776,6 +776,52 @@
   .fm-tag { margin-left: auto; font-size: 12px; opacity: 0.7; }
   .rail-add { margin-top: auto; padding-top: 10px; }
   .rail-add button { width: 100%; }
+  /* the wordmark leads to the overview */
+  .tb-logo { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+  .tb-logo:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  #clusterRail > .rail-nav { margin: -4px 0 2px; }
+  /* the overview: the cluster list's tree as a page, MSP › customer › folder › cluster cards */
+  .home-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+  .home-title { font-size: 20px; font-weight: 600; margin: 0; flex: 1; color: var(--text-primary); }
+  .home-search { width: 300px; max-width: 100%; margin: 0; }
+  .home-msp { margin-top: 22px; }
+  .home-msp-name { font-family: var(--font-ui); font-size: 16px; font-weight: 600; margin: 0 0 4px; color: var(--text-primary);
+    padding-bottom: 6px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+  /* tenants side by side within an MSP, folders side by side within a tenant: each block is as wide as its cards,
+     so small customers share a row and a big folder still takes the whole width */
+  .home-row { display: flex; flex-wrap: wrap; align-items: flex-start; }
+  .home-tenants { column-gap: 40px; }
+  .home-folders { column-gap: 18px; }
+  .home-tenant { margin: 14px 0 0 2px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .home-tenant-name { font-family: var(--font-ui); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em;
+    color: var(--text-muted); margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+  .home-folder { margin: 10px 0 0; flex: 0 1 auto; min-width: 276px; max-width: 100%; }
+  .home-folder-head { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 10px; border-radius: 6px;
+    border-left: 3px solid var(--fc, var(--text-muted)); background: var(--fc-tint, color-mix(in srgb, var(--ink) 4%, transparent));
+    color: var(--text-primary); font-family: var(--font-ui); font-size: 13px; font-weight: 600; }
+  .home-folder-head:hover .kebab { visibility: visible; }
+  .fold-toggle { cursor: pointer; user-select: none; }
+  .home-folder-head:hover { filter: brightness(1.15); }
+  .home-msp-name:hover, .home-tenant-name:hover { color: var(--text-primary); }
+  .home-msp-name .folder-chevron, .home-tenant-name .folder-chevron { color: var(--text-muted); }
+  .collapsed > .fold-toggle .folder-chevron, .fold-toggle.collapsed .folder-chevron { transform: rotate(-90deg); }
+  .home-msp.collapsed .home-msp-name { margin-bottom: 0; }
+  .home-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 10px; }
+  .home-grid > .home-card { width: 266px; flex: 0 0 auto; } /* the width the grid gave at 1440 px: four alert badges fit on one line */
+  .cluster-item.home-card { background: var(--bg-card); border-color: var(--border); align-items: flex-start; }
+  .cluster-item.home-card .cluster-dot { margin-top: 4px; }
+  .home-stats { display: flex; flex-direction: column; align-items: center; gap: 4px; flex-shrink: 0; padding-top: 1px; }
+  .home-gauge { position: relative; width: 46px; height: 27px; }
+  .home-gauge svg { width: 46px; height: 27px; display: block; overflow: visible; }
+  .home-gauge-track, .home-gauge-val { fill: none; stroke-width: 5; stroke-linecap: round; }
+  .home-gauge-track { stroke: var(--border); }
+  .home-gauge-pct { position: absolute; left: 0; right: 0; bottom: -3px; text-align: center; font-family: var(--font-mono);
+    font-size: 11px; font-weight: 600; color: var(--text-primary); }
+  .home-vms { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); white-space: nowrap; margin-top: 4px; }
+  .home-vms small { font-size: 11px; color: var(--text-muted); }
+  .cluster-item.home-card:hover { border-color: var(--border-active, var(--border-strong)); background: var(--bg-card-hover, var(--bg-card)); }
+  /* the overview is not about one cluster: the data-quality banner of the selected one stays away */
+  body.on-home #dataQualityBanner { display: none !important; }
   .cl-table { width: 100%; border-collapse: collapse; font-size: 12px; }
   .cl-table th { text-align: left; font-size: 12px; color: var(--text-muted); padding: 6px 8px; border-bottom: 1px solid var(--border); }
   .cl-table td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -1080,6 +1126,7 @@
   #dataQualityBanner.visible { display: block; }
   /* the banner is fixed over the bottom of the page: leave room for it so the last table row stays readable */
   body.has-dq-banner { padding-bottom: 56px; }
+  body.has-dq-banner.on-home { padding-bottom: 0; }
   #dataQualityBanner.info { background: linear-gradient(var(--info-bg), var(--info-bg)), var(--surface); border-top-color: var(--info); color: var(--info); }
   #dataQualityBanner.warn { background: linear-gradient(var(--warn-bg), var(--warn-bg)), var(--surface); border-top-color: var(--warn); color: var(--warn); }
 
@@ -1164,11 +1211,11 @@
   }
 </style>
 </head>
-<body>
+<body class="on-home">
 
 <!-- ─── top bar: wordmark, cluster switcher, modules, status and the user menu ─── -->
 <header class="topbar" id="topbar">
-  <div class="tb-logo"><span class="tb-mark" aria-hidden="true">H</span><span class="tb-word">HyperCore Manager</span></div>
+  <button class="tb-logo" onclick="goHome()" title="Overview of all clusters" data-i18n-title="home.back"><span class="tb-mark" aria-hidden="true">H</span><span class="tb-word">HyperCore Manager</span></button>
   <button class="tb-switch" id="clusterSwitch" onclick="toggleClusterSwitch(event)" aria-haspopup="true" aria-expanded="false" hidden>
     <span class="crumb-dot" id="tbSwitchDot"></span>
     <span class="tb-switch-name" id="tbSwitchName"></span>
@@ -1177,7 +1224,7 @@
     <span class="tb-caret">▾</span>
   </button>
   <nav class="nav-tabs">
-    <div class="nav-tab active" data-tab="infraviewer" onclick="switchTab('infraviewer')">Infraviewer</div>
+    <div class="nav-tab" data-tab="infraviewer" onclick="switchTab('infraviewer')">Infraviewer</div>
     <div class="nav-tab" data-tab="clusterbalancer" onclick="switchTab('clusterbalancer')">Clusterbalancer</div>
     <div class="nav-tab" data-tab="sentinel" onclick="switchTab('sentinel')">Foresight</div>
     <div class="nav-tab" data-tab="exports" data-i18n="nav.exports" onclick="switchTab('exports')" id="navTabExports" hidden>Backup</div>
@@ -1214,6 +1261,7 @@
     <button class="rail-tool" onclick="setAllFolders(true)" title="Collapse all" data-i18n-title="folders.collapse_all">⊟</button>
     <button class="rail-tool" onclick="setAllFolders(false)" title="Expand all" data-i18n-title="folders.expand_all">⊞</button>
   </div>
+  <div class="rail-nav active" data-tab="home" onclick="goHome()"><span class="rail-nav-icon">⌂</span><span data-i18n="nav.home">Overview</span></div>
   <input type="search" id="railSearch" class="rail-search" placeholder="Search" data-i18n-placeholder="clusters.rail_search"
          oninput="railSearch(this.value)" onkeydown="if (event.key === 'Escape') { this.value = ''; railSearch(''); }" autocomplete="off">
   <div id="clusterRailList" class="cluster-rail-list"></div>
@@ -1222,8 +1270,18 @@
 <div class="crumbs-line"><nav class="crumbs" id="crumbs" aria-label="Breadcrumbs" data-i18n-aria-label="nav.breadcrumbs"></nav></div>
 
 <div class="main">
+  <!-- ─── Overview (home): every cluster per MSP, customer and folder ─── -->
+  <div class="tab-content active" id="tab-home">
+    <div class="home-head">
+      <h1 class="home-title" data-i18n="nav.home">Overview</h1>
+      <input type="search" class="rail-search home-search" placeholder="Search" data-i18n-placeholder="clusters.rail_search"
+             oninput="homeSearch(this.value)" onkeydown="if (event.key === 'Escape') { this.value = ''; homeSearch(''); }" autocomplete="off">
+    </div>
+    <div id="homeBody" class="home-body"></div>
+  </div>
+
   <!-- ─── Infraviewer tab ─── -->
-  <div class="tab-content active" id="tab-infraviewer">
+  <div class="tab-content" id="tab-infraviewer">
     <div class="iv-sub-nav">
       <div class="iv-sub-tab active" data-ivpanel="vms"    data-i18n="iv.tab_vms"    onclick="switchIvPanel('vms')">VMs</div>
       <div class="iv-sub-tab"        data-ivpanel="nodes"  data-i18n="iv.nodes_drives" onclick="switchIvPanel('nodes')">Nodes &amp; Drives</div>
@@ -2025,6 +2083,9 @@ function switchTab(t) {
   document.querySelectorAll('.tab-content').forEach(e => e.classList.remove('active'));
   document.querySelectorAll(`[data-tab="${t}"]`).forEach(e => e.classList.add('active'));
   document.getElementById(`tab-${t}`).classList.add('active');
+  document.body.classList.toggle('on-home', t === 'home');
+  if (t === 'home')            _renderHome();
+  if (typeof _updateClusterSwitch === 'function') _updateClusterSwitch();
   if (t === 'settings')        loadSettings();
   if (t === 'account')         loadAccount();
   if (t === 'exports')         loadExports();
@@ -5958,6 +6019,7 @@ async function loadClusters() {
     try { if (currentCluster) localStorage.setItem(CLUSTER_LS_KEY, currentCluster); } catch (_) {}
   }
   _renderClusterRail(enabled);
+  _homeLanding(enabled);
   _renderOnboarding(enabled.length === 0, d.secret_key_configured !== false);
   _updateBreadcrumbs();
   // the Backup tab depends on the selected cluster: the first probe (0.8 s after load) can run before
@@ -5971,80 +6033,126 @@ async function loadClusters() {
   return d;
 }
 
-function _renderClusterRail(enabled) {
-  const rail = document.getElementById('clusterRail');
-  const list = document.getElementById('clusterRailList');
-  // the rail always shows: it hosts Modules and Settings. With one cluster it simply lists one
-  const dupIds = new Set((_clusterDupGroups || []).flatMap(g => g.slice(1)));
-
-
-  const item = (c, i) => `
-    <div class="cluster-item ${c.cluster_id === currentCluster ? 'active' : ''}" onclick="selectCluster('${c.cluster_id}')" title="${_clEsc(c.host)}">
-      <span class="cluster-dot" style="background:${_clColour(c, i)}"></span>
+// one cluster as the cluster list and the overview show it: colour, name, alert badges, last seen, balancer
+// mode, health score and (for whoever may move it) its menu. The colour fallback counts in the order of the
+// enabled clusters, as the switcher button and the breadcrumb do, so a cluster has one colour everywhere
+function _clusterItemHtml(c, enabled, extraClass) {
+  const dup = (_clusterDupGroups || []).some(g => g.slice(1).includes(c.cluster_id));
+  return `
+    <div class="cluster-item ${extraClass || ''} ${c.cluster_id === currentCluster ? 'active' : ''}" onclick="selectCluster('${c.cluster_id}')" title="${_clEsc(c.host)}">
+      <span class="cluster-dot" style="background:${_clColour(c, enabled.indexOf(c))}"></span>
       <div style="min-width:0;flex:1;">
-        <div class="cluster-item-name">${_clEsc(c.name)}${dupIds.has(c.cluster_id) ? ' <span title="' + _clEsc(t('clusters.dup_short')) + '" style="color:var(--accent-amber)">⚠</span>' : ''}</div>${_alertBadgesHtml(c.cluster_id)}
+        <div class="cluster-item-name">${_clEsc(c.name)}${dup ? ' <span title="' + _clEsc(t('clusters.dup_short')) + '" style="color:var(--accent-amber)">⚠</span>' : ''}</div>${_alertBadgesHtml(c.cluster_id)}
         <div class="cluster-item-sub ${c.last_error ? 'err' : ''}">${c.last_error ? t('clusters.status_error') : _clAgo(c.last_seen_at)}</div>
         <div class="cluster-item-sub" style="display:flex;gap:6px;margin-top:3px;">
           ${c.dry_run === null || c.dry_run === undefined ? '' : `<span style="color:${c.dry_run ? 'var(--accent-amber)' : 'var(--accent-green)'}">${c.dry_run ? t('clusters.mode_dry') : t('clusters.mode_live')}</span>`}
           ${c.health_score === null || c.health_score === undefined ? '' : `<span title="${_clEsc(t('clusters.health'))}">♥ ${Math.round(c.health_score)}</span>`}
         </div>
       </div>
+      ${extraClass === 'home-card' ? _homeStatsHtml(c) : ''}
       ${canNode('cluster.manage', c.folder_id) && FOLDERS.length ? `<button class="kebab" title="${_clEsc(t('folders.menu'))}" onclick="event.stopPropagation(); openClusterMenu(event, '${c.cluster_id}')">⋯</button>` : ''}
     </div>`;
+}
 
-  const group = (key, name, colour, members, adminMenu) => {
-    const collapsed = !(_railQuery || '').trim() && _collapsedFolders.has(key);
-    colour = _safeColour(colour);
-    const vars = colour ? `--fc:${colour};--fc-tint:${_tint(colour, 0.16)}` : '';
-    return `
-    <div class="cluster-folder ${collapsed ? 'collapsed' : ''}" style="${vars}" onclick="toggleFolder('${key}')" title="${_clEsc(name)}">
-      <span class="folder-chevron">▾</span>
-      <span class="folder-glyph"></span>
-      <span class="cluster-folder-name">${_clEsc(name)}</span>
-      <span class="folder-count">${members.length}</span>
-      ${adminMenu ? `<button class="kebab" title="${_clEsc(t('folders.menu'))}" onclick="event.stopPropagation(); openFolderMenu(event, '${key}')">⋯</button>` : ''}
-    </div>
-    <div class="folder-children ${collapsed ? 'collapsed' : ''}">
-      ${members.length ? members.map(c => item(c, idx++)).join('') : `<div class="folder-empty">${t('folders.empty')}</div>`}
-    </div>`;
-  };
+// the overview card's right column: storage use as a gauge and the running VMs, in the room the card already has.
+// Both come with /api/clusters for clusters the user sees whole (cluster_stats.py); otherwise nothing shows
+function _homeStatsHtml(c) {
+  const cap = c.storage_capacity_bytes || 0, used = c.storage_used_bytes || 0;
+  const hasVms = c.vms_total !== null && c.vms_total !== undefined;
+  if (!cap && !hasVms) return '';
+  let gauge = '';
+  if (cap) {
+    const pct = Math.max(0, Math.min(100, Math.round(used / cap * 100)));
+    const level = pct >= 85 ? 'var(--accent-red)' : pct >= 70 ? 'var(--accent-amber)' : 'var(--accent-green)';
+    const label = _clEsc(t('home.storage_title', {pct, used: formatBytes(used), cap: formatBytes(cap)}));
+    const arc = 'M5 23 A18 18 0 0 1 41 23';
+    gauge = `<div class="home-gauge" role="img" aria-label="${label}" title="${label}">
+        <svg viewBox="0 0 46 27" aria-hidden="true"><path d="${arc}" pathLength="100" class="home-gauge-track"/>${pct ? `<path d="${arc}" pathLength="100" class="home-gauge-val" style="stroke:${level};stroke-dasharray:${pct} 100"/>` : ''}</svg>
+        <span class="home-gauge-pct">${pct}%</span></div>`;
+  }
+  const vms = hasVms ? `<div class="home-vms" title="${_clEsc(t('home.vms_title', {running: c.vms_running || 0, total: c.vms_total}))}">▶ ${c.vms_running || 0}<small>/${c.vms_total}</small></div>` : '';
+  return `<div class="home-stats">${gauge}${vms}</div>`;
+}
 
-  // search: a folder whose name matches shows with all its clusters; otherwise only the
-  // clusters whose name or host matches, under their folder, with the folder forced open
-  const q = (_railQuery || '').trim().toLowerCase();
+// the clusters this user sees, grouped the way the cluster list and the overview show them: per folder, the
+// folders sorted by their tenant path (MSP, customer), unfiled clusters last. q filters: a folder whose name
+// matches shows with all its clusters; otherwise only the clusters whose name or host matches, under their folder.
+// In the cluster list, folders are for whoever arranges them (plans/PLAN-roles.md); everyone else gets one group
+// without a folder there. The overview groups for everyone (allFolders): the server sends every user the folders of
+// their clusters, with the path cut at their own level.
+function _clusterGroups(enabled, query, allFolders) {
+  const q = (query || '').trim().toLowerCase();
   const matchC = c => !q || c.name.toLowerCase().includes(q) || (c.host || '').toLowerCase().includes(q);
-  let html = '';
-  let idx = 0;
+  const arranges = _railShowFolders();
+  const showFolders = arranges || !!allFolders;
+  // with more than one customer, MSP and customer are named above their folders
+  const multi = showFolders && new Set(FOLDERS.map(f => f.customer_id || '')).size > 1;
+  const groups = [];
   let hits = 0;
-  // folders are for whoever arranges them (tree managers at customer level or above); everyone else
-  // sees their clusters as one list (plans/PLAN-roles.md: folder admins, engineers and below see clusters)
-  const showFolders = _railShowFolders();
   if (!showFolders) {
     const mine = enabled.filter(matchC);
     hits = mine.length;
-    html = mine.map(c => item(c, idx++)).join('');
-  } else {
-    // with more than one customer, a header names MSP / customer above its folders
-    const multi = new Set(FOLDERS.map(f => f.customer_id || '')).size > 1;
-    let lastTenant = null;
-    const sorted = multi ? FOLDERS.slice().sort((a, b) => (a.path || []).join('/').localeCompare((b.path || []).join('/')) || a.name.localeCompare(b.name)) : FOLDERS;
-    for (const f of sorted) {
-      const all = enabled.filter(c => c.folder_id === f.folder_id);
-      const folderHit = q && f.name.toLowerCase().includes(q);
-      const members = folderHit ? all : all.filter(matchC);
-      if (q && !folderHit && !members.length) continue;
-      if (!all.length && !f.can_manage_tree) continue;
-      hits += members.length + (folderHit ? 1 : 0);
-      const tenant = (f.path || []).join(' / ');
-      if (multi && tenant !== lastTenant) { html += `<div class="rail-tenant" title="${_clEsc(tenant)}">${_clEsc(tenant)}</div>`; lastTenant = tenant; }
-      html += group(f.folder_id, f.name, f.colour, members, f.can_manage_tree || f.can_assign_share);
+    if (mine.length) groups.push({folder_id: null, members: mine, path: []});
+    return {showFolders, multi, groups, hits, q};
+  }
+  const sorted = multi ? FOLDERS.slice().sort((a, b) => (a.path || []).join('/').localeCompare((b.path || []).join('/')) || a.name.localeCompare(b.name)) : FOLDERS;
+  for (const f of sorted) {
+    const all = enabled.filter(c => c.folder_id === f.folder_id);
+    const folderHit = q && f.name.toLowerCase().includes(q);
+    const members = folderHit ? all : all.filter(matchC);
+    if (q && !folderHit && !members.length) continue;
+    if (!all.length && !f.can_manage_tree) continue;
+    hits += members.length + (folderHit ? 1 : 0);
+    groups.push({folder_id: f.folder_id, name: f.name, colour: f.colour, members, path: f.path || [],
+                 menu: f.can_manage_tree || f.can_assign_share});
+  }
+  const unfiled = enabled.filter(c => (!c.folder_id || !FOLDERS.some(f => f.folder_id === c.folder_id)) && matchC(c));
+  if (unfiled.length) {
+    hits += unfiled.length;
+    // "Unfiled" only for whoever arranges folders: anyone else may just not see the folder a cluster is in
+    groups.push(FOLDERS.length && arranges ? {folder_id: '__unfiled__', name: t('folders.unfiled'), colour: null, members: unfiled, path: [],
+                                  menu: can('backup.targets.manage') && _exAvailable}
+                               : {folder_id: null, members: unfiled, path: []});
+  }
+  return {showFolders, multi, groups, hits, q};
+}
+
+function _folderVars(colour) {
+  colour = _safeColour(colour);
+  return colour ? `--fc:${colour};--fc-tint:${_tint(colour, 0.16)}` : '';
+}
+
+function _renderClusterRail(enabled) {
+  const rail = document.getElementById('clusterRail');
+  const list = document.getElementById('clusterRailList');
+  // the rail always shows: it hosts Modules and Settings. With one cluster it simply lists one
+  const {showFolders, multi, groups, hits, q} = _clusterGroups(enabled, _railQuery);
+  let html = '';
+  let lastTenant = null, tenantShut = false;
+  for (const g of groups) {
+    if (g.folder_id === null) { html += g.members.map(c => _clusterItemHtml(c, enabled)).join(''); continue; }
+    const tenant = g.path.join(' / ');
+    if (multi && tenant) {
+      // MSP and customer share one header here
+      if (tenant !== lastTenant) {
+        tenantShut = !q && _pathShut(g.path);
+        html += `<div class="rail-tenant fold-toggle ${tenantShut ? 'collapsed' : ''}" ${_foldAttrs(g.path, tenantShut)} title="${_clEsc(tenant)}"><span class="folder-chevron">▾</span>${_clEsc(tenant)}</div>`;
+        lastTenant = tenant;
+      }
+      if (tenantShut) continue;
     }
-    const unfiled = enabled.filter(c => (!c.folder_id || !FOLDERS.some(f => f.folder_id === c.folder_id)) && matchC(c));
-    if (unfiled.length) {
-      hits += unfiled.length;
-      html += FOLDERS.length ? group('__unfiled__', t('folders.unfiled'), null, unfiled, can('backup.targets.manage') && _exAvailable)
-                             : unfiled.map(c => item(c, idx++)).join('');
-    }
+    const collapsed = !q && _collapsedFolders.has(g.folder_id);
+    html += `
+    <div class="cluster-folder ${collapsed ? 'collapsed' : ''}" style="${_folderVars(g.colour)}" onclick="toggleFolder('${g.folder_id}')" aria-expanded="${!collapsed}" title="${_clEsc(g.name)}">
+      <span class="folder-chevron">▾</span>
+      <span class="folder-glyph"></span>
+      <span class="cluster-folder-name">${_clEsc(g.name)}</span>
+      <span class="folder-count">${g.members.length}</span>
+      ${g.menu ? `<button class="kebab" title="${_clEsc(t('folders.menu'))}" onclick="event.stopPropagation(); openFolderMenu(event, '${g.folder_id}')">⋯</button>` : ''}
+    </div>
+    <div class="folder-children ${collapsed ? 'collapsed' : ''}">
+      ${g.members.length ? g.members.map(c => _clusterItemHtml(c, enabled)).join('') : `<div class="folder-empty">${t('folders.empty')}</div>`}
+    </div>`;
   }
   if (q && !hits) html = `<div class="folder-empty" style="padding-top:12px;">${t('clusters.rail_no_match')}</div>`;
   if (showFolders && _railCanNewFolder()) html += `<div class="rail-add"><button class="refresh-btn" onclick="newFolderPrompt()">+ ${t('folders.new')}</button></div>`;
@@ -6052,6 +6160,75 @@ function _renderClusterRail(enabled) {
   rail.hidden = false;
   document.body.classList.add('has-rail');
   _updateClusterSwitch();
+  _renderHome(enabled);
+}
+
+// ── the overview (home): every cluster this user sees, per MSP, customer and folder ──────────────────────
+// The cluster list's content on a page of its own, for whoever looks after many clusters. Wordmark and the
+// top entry of the cluster list lead here; a click on a cluster opens it as the cluster list does.
+let _homeQuery = '';
+function homeSearch(v) { _homeQuery = v || ''; _renderHome(); }
+function goHome() { closeTopMenus(); switchTab('home'); }
+// the page opens on the overview; with a single cluster there is nothing to choose, so that cluster opens
+function _homeLanding(enabled) {
+  if (window._homeDecided) return;
+  window._homeDecided = true;
+  if (enabled.length <= 1 && document.getElementById('tab-home')?.classList.contains('active')) switchTab('infraviewer');
+}
+function _renderHome(enabled) {
+  const body = document.getElementById('homeBody');
+  if (!body || !document.getElementById('tab-home')?.classList.contains('active')) return;
+  enabled = enabled || CLUSTERS.filter(c => c.enabled);
+  const {multi, groups, hits, q} = _clusterGroups(enabled, _homeQuery, true);
+  const cards = members => `<div class="home-grid">${members.map(c => _clusterItemHtml(c, enabled, 'home-card')).join('')}</div>`;
+  const folder = g => {
+    const shut = !q && _homeCollapsed.has(g.folder_id);
+    return `
+    <section class="home-folder ${shut ? 'collapsed' : ''}" style="${_folderVars(g.colour)}">
+      <div class="home-folder-head fold-toggle" onclick="toggleHomeFolder('${g.folder_id}')" aria-expanded="${!shut}">
+        <span class="folder-chevron">▾</span>
+        <span class="folder-glyph"></span>
+        <span class="cluster-folder-name">${_clEsc(g.name)}</span>
+        <span class="folder-count">${g.members.length}</span>
+        ${g.menu ? `<button class="kebab" title="${_clEsc(t('folders.menu'))}" onclick="event.stopPropagation(); openFolderMenu(event, '${g.folder_id}')">⋯</button>` : ''}
+      </div>
+      ${shut ? '' : g.members.length ? cards(g.members) : `<div class="folder-empty">${t('folders.empty')}</div>`}
+    </section>`;
+  };
+  const folders = list => `<div class="home-row home-folders">${list.map(folder).join('')}</div>`;
+  // MSP above customer above folder: the path is [MSP, customer] (shorter when the user sits below a layer)
+  const count = list => list.reduce((n, g) => n + g.members.length, 0);
+  let html = '';
+  if (!multi) {
+    html = groups.some(g => g.folder_id === null) ? groups.map(g => g.folder_id === null ? cards(g.members) : folder(g)).join('') : folders(groups);
+  } else {
+    const msps = [];
+    for (const g of groups) {
+      const p = g.path || [];
+      const msp = p.length > 1 ? p.slice(0, -1).join(' / ') : '';
+      const tenant = p.length ? p[p.length - 1] : '';
+      let m = msps[msps.length - 1];
+      if (!m || m.name !== msp) msps.push(m = {name: msp, path: p.slice(0, -1), tenants: []});
+      let tn = m.tenants[m.tenants.length - 1];
+      if (!tn || tn.name !== tenant) m.tenants.push(tn = {name: tenant, path: p, groups: []});
+      tn.groups.push(g);
+    }
+    for (const m of msps) {
+      const all = m.tenants.flatMap(x => x.groups);
+      const mspShut = !q && !!m.name && _pathShut(m.path, _homeCollapsed);
+      const tenantHtml = tn => {
+        if (!tn.name) return folders(tn.groups);
+        const shut = !q && _pathShut(tn.path, _homeCollapsed);
+        return `<div class="home-tenant ${shut ? 'collapsed' : ''}"><h3 class="home-tenant-name fold-toggle" ${_foldAttrs(tn.path, shut, true)}><span class="folder-chevron">▾</span>${_clEsc(tn.name)} <span class="folder-count">${count(tn.groups)}</span></h3>${shut ? '' : folders(tn.groups)}</div>`;
+      };
+      const inner = mspShut ? '' : m.tenants.map(tenantHtml).join('');
+      html += m.name
+        ? `<div class="home-msp ${mspShut ? 'collapsed' : ''}"><h2 class="home-msp-name fold-toggle" ${_foldAttrs(m.path, mspShut, true)}><span class="folder-chevron">▾</span>${_clEsc(m.name)} <span class="folder-count">${count(all)}</span></h2><div class="home-row home-tenants">${inner}</div></div>`
+        : `<div class="home-row home-tenants">${inner}</div>`;
+    }
+  }
+  if (!hits) html = `<div class="folder-empty" style="padding-top:12px;">${t(q ? 'clusters.rail_no_match' : 'home.empty')}</div>`;
+  body.innerHTML = html;
 }
 
 function _railShowFolders() {
@@ -6078,7 +6255,7 @@ function _updateBreadcrumbs() {
   const enabled = CLUSTERS.filter(c => c.enabled);
   const cur = enabled.find(c => c.cluster_id === currentCluster);
   const activeTab = document.querySelector('.tab-content.active')?.id?.replace('tab-', '');
-  const clusterScoped = !['settings', 'modules', 'account'].includes(activeTab);
+  const clusterScoped = !['home', 'settings', 'modules', 'account'].includes(activeTab);
   if (cur && clusterScoped) {
     const f = FOLDERS.find(x => x.folder_id === cur.folder_id);
     if (f) parts.push(`<span class="crumb folder"><span class="crumb-dot" style="background:${_safeColour(f.colour) || 'var(--text-muted)'}"></span>${_clEsc(f.name)}</span>`);
@@ -6116,6 +6293,31 @@ function toggleFolder(key) {
   if (_collapsedFolders.has(key)) _collapsedFolders.delete(key); else _collapsedFolders.add(key);
   _saveCollapsed();
   _renderClusterRail(CLUSTERS.filter(c => c.enabled));
+}
+// MSP and customer headers fold too, keyed by their path. The overview keeps its own folds: folding a
+// customer away in the cluster list (to reach the others faster) should not hide it on the overview
+const HOME_COLLAPSED_KEY = 'hcm.home.collapsed';
+let _homeCollapsed = new Set();
+try { _homeCollapsed = new Set(JSON.parse(localStorage.getItem(HOME_COLLAPSED_KEY) || '[]')); } catch (_) {}
+function _saveHomeCollapsed() { try { localStorage.setItem(HOME_COLLAPSED_KEY, JSON.stringify([..._homeCollapsed])); } catch (_) {} }
+function toggleHomeFolder(key) {
+  if (_homeCollapsed.has(key)) _homeCollapsed.delete(key); else _homeCollapsed.add(key);
+  _saveHomeCollapsed();
+  _renderHome();
+}
+const _pathKey = path => 'p:' + JSON.stringify(path);
+const _pathShut = (path, set = _collapsedFolders) => path.some((_, i) => set.has(_pathKey(path.slice(0, i + 1))));
+const _foldAttrs = (path, shut, home) =>
+  `data-fpath="${_clEsc(JSON.stringify(path))}"${home ? ' data-home="1"' : ''} onclick="togglePath(this)" aria-expanded="${!shut}"`;
+function togglePath(el) {
+  const path = JSON.parse(el.dataset.fpath || '[]');
+  if (!path.length) return;
+  const home = !!el.dataset.home, set = home ? _homeCollapsed : _collapsedFolders;
+  // opening clears this header and the ones above it; closing marks only this one
+  if (_pathShut(path, set)) path.forEach((_, i) => set.delete(_pathKey(path.slice(0, i + 1))));
+  else set.add(_pathKey(path));
+  if (home) { _saveHomeCollapsed(); _renderHome(); }
+  else { _saveCollapsed(); _renderClusterRail(CLUSTERS.filter(c => c.enabled)); }
 }
 function setAllFolders(collapsed) {
   _collapsedFolders = collapsed ? new Set([...FOLDERS.map(f => f.folder_id), '__unfiled__']) : new Set();
@@ -6544,7 +6746,8 @@ function toggleUserMenu(evt) {
   closeTopMenus();
   if (open) m.classList.add('open');
 }
-document.addEventListener('click', e => { if (!e.target.closest('#clusterRail, #clusterSwitch, .user-picker')) closeTopMenus(); });
+// a click that re-rendered the list (a folder folding) leaves its target detached: that is no click outside
+document.addEventListener('click', e => { if (e.target.isConnected && !e.target.closest('#clusterRail, #clusterSwitch, .user-picker')) closeTopMenus(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('#clusterRail.open, #railFooter.open')) closeTopMenus(); }, true);
 
 // the switcher's own label: the selected cluster, where it sits, and alerts on the other clusters, so a
@@ -6556,6 +6759,15 @@ function _updateClusterSwitch() {
   const cur = enabled.find(c => c.cluster_id === currentCluster);
   btn.hidden = !enabled.length;
   if (!cur) return;
+  // on the overview no cluster is open: the button says where you are, the alerts are on the page itself
+  if (document.getElementById('tab-home')?.classList.contains('active')) {
+    document.getElementById('tbSwitchDot').style.background = 'transparent';
+    document.getElementById('tbSwitchName').textContent = t('nav.home');
+    document.getElementById('tbSwitchPath').textContent = '';
+    document.getElementById('tbSwitchAlerts').innerHTML = '';
+    document.getElementById('tbSwitchAlerts').title = '';
+    return;
+  }
   const f = FOLDERS.find(x => x.folder_id === cur.folder_id);
   document.getElementById('tbSwitchDot').style.background = _clColour(cur, enabled.indexOf(cur));
   document.getElementById('tbSwitchName').textContent = cur.name;
@@ -8244,7 +8456,7 @@ setTimeout(function firstUpdateCheck(tries = 0) {
 // clicks it; a MutationObserver marks what later renders add.
 // =============================================================================
 const _KBD_TABS = '.nav-tab, .rail-nav, .iv-sub-tab, .cb-sub-tab, .sentinel-sub-tab, .settings-sub-tab, .exports-sub-tab';
-const _KBD_SEL = _KBD_TABS + ', .lang-opt, th[onclick], tr.grp, .popmenu-item, .cluster-item, .cluster-folder, .module-item, .crumb.link, .node-alert-list, .vm-console-open';
+const _KBD_SEL = _KBD_TABS + ', .lang-opt, th[onclick], tr.grp, .popmenu-item, .cluster-item, .cluster-folder, .fold-toggle, .module-item, .crumb.link, .node-alert-list, .vm-console-open';
 function _kbdMark(root) {
   (root || document).querySelectorAll(_KBD_SEL).forEach(el => {
     if (el.dataset.kbd) return;

@@ -10,12 +10,26 @@ software and where to report issues.
 
 **The top bar.** From left to right: the wordmark, the **cluster switcher**, the module tabs, and on
 the right the connection state, **Refresh**, the updater's state for administrators, the language,
-the light/dark switch and your user menu.
+the light/dark switch and your user menu. Click the wordmark to go back to the overview.
+
+**The overview.** HyperCore Manager opens on the overview: every cluster you can see, under its MSP,
+its customer and its folder, each with the same facts as in the cluster list (alert badges, when it was
+last seen, dry run or live, health score). Small customers and folders sit next to each other; a folder
+with many clusters takes the full width. Each card also shows the cluster's storage use as a gauge (green, amber
+from 70%, red from 85%; hover for the amounts; the same figure as the storage chart under Nodes & Drives) and its
+running VMs out of all its VMs (▶ 11/16). Both are up to a minute old, and show only for clusters you see whole,
+not for a cluster where you see just some of its VMs. Use it to see all your customers' clusters on one screen. It
+shows the folders to everyone, including users whose cluster list shows their clusters without folders. The
+search box filters it the same way the cluster list's search does. Click an MSP, customer or folder to fold
+it away; your browser remembers that, apart from what you fold in the cluster list, and a search shows everything
+again. Click a cluster to open it on its VM
+list. The wordmark and **Overview** at the top of the cluster list bring you back here. If you can see only
+one cluster, HyperCore Manager opens that cluster instead.
 
 **The cluster switcher.** The button shows the selected cluster, the folder it is in, and badges for
 alerts on your *other* clusters, so a problem elsewhere stays visible. Click it for the cluster list:
-folders and the clusters in them, with a search box that matches folder names, cluster names and
-addresses. Folders collapse and carry a colour. Under each cluster you see when it was last seen,
+**Overview** at the top, then folders and the clusters in them, with a search box that matches folder names, cluster names and
+addresses. Folders and the MSP / customer headers above them collapse with a click; folders carry a colour. Under each cluster you see when it was last seen,
 whether its balancer runs in dry-run or live, and its health score once Foresight has one. Click a
 cluster to select it; every tab then shows that cluster. Folders sit in the tenant tree (MSP ›
 customer › folder, Settings → Access → Tenants); whoever may manage them there creates folders with
