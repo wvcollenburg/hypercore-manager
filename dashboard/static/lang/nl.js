@@ -595,6 +595,11 @@ window.LANG = {
 
   'clusters.rail_search': "Mappen en clusters zoeken…",
   'clusters.rail_no_match': "Niets gevonden.",
+  'nav.home': "Overzicht",
+  'home.back': "Overzicht van alle clusters",
+  'home.empty': "Nog geen clusters.",
+  'home.storage_title': "Opslag: {pct}% gebruikt ({used} van {cap})",
+  'home.vms_title': "{running} van {total} VM's draaien",
 
   // Exports module
   'nav.exports': "Back-up",

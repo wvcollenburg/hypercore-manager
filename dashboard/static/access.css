@@ -37,7 +37,10 @@
 .hcm-tree-name { color: var(--text-primary); font-weight: 500; }
 .hcm-who-line { font-size: 12px; padding: 3px 0; color: var(--text-secondary); }
 .rail-tenant { font-family: var(--font-ui); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted);
-               padding: 10px 10px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+               padding: 10px 10px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+               flex-shrink: 0; /* in the scrolling cluster list a long list squeezed it to nothing */ }
+.rail-tenant .folder-chevron { margin-right: 6px; }
+.rail-tenant:hover { color: var(--text-primary); }
 .hcm-guest-link { font-family: var(--font-mono); font-size: 12px; word-break: break-all; padding: 8px 10px; border-radius: 6px;
                   background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); }
 .hcm-guest-code { font-family: var(--font-mono); font-size: 28px; letter-spacing: .3em; color: var(--accent-cyan); text-align: center; padding: 10px; }

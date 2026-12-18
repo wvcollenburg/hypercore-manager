@@ -72,6 +72,7 @@ COPY dashboard/vuln_mail.py .
 COPY dashboard/forwarding.py .
 COPY dashboard/alerts.py .
 COPY dashboard/storage_summary.py .
+COPY dashboard/cluster_stats.py .
 COPY dashboard/vm_rows.py .
 COPY dashboard/media.py .
 COPY dashboard/media_api.py .

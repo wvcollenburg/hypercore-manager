@@ -595,6 +595,11 @@ window.LANG = {
 
   'clusters.rail_search': "Rechercher dossiers et clusters…",
   'clusters.rail_no_match': "Aucun r\u00e9sultat.",
+  'nav.home': "Vue d'ensemble",
+  'home.back': "Vue d'ensemble de tous les clusters",
+  'home.empty': "Aucun cluster pour l'instant.",
+  'home.storage_title': "Stockage : {pct} % utilisé ({used} sur {cap})",
+  'home.vms_title': "{running} VM en marche sur {total}",
 
   // Exports module
   'nav.exports': "Sauvegarde",

@@ -69,6 +69,7 @@ import cluster_registry
 import hypercore_tasks
 import hcm_crypto
 import storage_summary
+import cluster_stats
 from versioning import latest_semver_tag, is_newer, origin_to_web_url, resolve_apply, move_to_tag
 from forwarding import body_cluster
 from alerts import ALERT_LEVELS, ALERT_SEVERITY, active_items, condition_episodes, ms_iso
@@ -1511,6 +1512,38 @@ def _cluster_extras(clusters):
     return out
 
 
+_stats_cache = {'at': 0.0, 'data': {}}
+_STATS_TTL = 30
+_stats_lock = threading.Lock()
+
+
+def _cluster_stats_all() -> dict:
+    """Running VMs and storage use of every enabled cluster (the overview's cards), from InfluxDB. One fetch for
+    all users every 30 s: the cluster list is polled every minute by every open page."""
+    with _stats_lock:
+        if time.time() - _stats_cache['at'] < _STATS_TTL:
+            return _stats_cache['data']
+        ids = [c.cluster_id for c in _enabled_clusters()]
+        data = {}
+        if ids:
+            client = get_influx_client(timeout=4000)     # the cluster list waits for this: never long
+            try:
+                drives_q, vms_q = cluster_stats.flux_queries(INFLUX_BUCKET, ids)
+                api = client.query_api()
+                drives = [(r.values.get('cluster_id'), r.values.get('drive_uuid'), r.get_field(), r.get_time(), r.get_value())
+                          for t in api.query(org=INFLUX_ORG, query=drives_q) for r in t.records]
+                vms = [(r.values.get('cluster_id'), r.values.get('vm_uuid'), r.values.get('vm_state'), r.get_time())
+                       for t in api.query(org=INFLUX_ORG, query=vms_q) for r in t.records]
+                data = cluster_stats.build(drives, vms)
+            except Exception as exc:                      # noqa: BLE001 — the cards just show no figures
+                app.logger.warning('cluster stats unavailable: %s', exc)
+                data = _stats_cache['data']
+            finally:
+                client.close()
+        _stats_cache.update(at=time.time(), data=data)
+        return data
+
+
 @app.route('/api/clusters', methods=['GET'])
 @requires(None)
 def api_clusters_list():
@@ -1531,6 +1564,11 @@ def api_clusters_list():
         folders = [{k: v for k, v in f.items() if k != 'members'} for f in folders if f['folder_id'] in nodes]
     enabled = [c for c in clusters if c.enabled]
     extras = _cluster_extras(clusters)
+    # running VMs and storage are about the whole cluster: only where the user sees the whole cluster
+    stats = _cluster_stats_all()
+    for c in clusters:
+        if c.cluster_id in stats and (admin or acc.can('cluster.view', c.cluster_id)):
+            extras.setdefault(c.cluster_id, {}).update(stats[c.cluster_id])
     groups = cluster_registry.duplicate_groups(enabled)
     return jsonify({
         'clusters': [_cluster_payload(c, extras) for c in clusters],

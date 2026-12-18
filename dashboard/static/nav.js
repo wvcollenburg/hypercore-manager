@@ -17,7 +17,9 @@
     const tab = (document.querySelector('.tab-content.active')?.id || '').replace(/^tab-/, '') || null;
     const sub = SUBS[tab] ? (document.querySelector(SUBS[tab][0])?.dataset[SUBS[tab][1]] || null) : null;
     const vm = tab === 'vuln' && typeof _vu !== 'undefined' && _vu.vm ? { ..._vu.vm } : null;
-    return { hcm: 1, tab, sub, cluster: typeof currentCluster !== 'undefined' ? currentCluster : null, vm };
+    // the overview shows every cluster: its entry names none, so Back to it does not switch (and reload) one
+    const cluster = tab !== 'home' && typeof currentCluster !== 'undefined' ? currentCluster : null;
+    return { hcm: 1, tab, sub, cluster, vm };
   }
   const same = (a, b) => !!a && !!b && a.tab === b.tab && a.sub === b.sub && a.cluster === b.cluster
     && (a.vm?.vm_uuid || null) === (b.vm?.vm_uuid || null);
